@@ -92,6 +92,7 @@ import {
 } from "./vaultStorage";
 import {
   connectInjectedWalletOnQms,
+  fetchOnChainActivity,
   formatCountdown,
   getInjectedEthereum,
   hasPendingRecovery,
@@ -122,9 +123,10 @@ const FALLBACK_GAS_PRICE_WEI = 1_000_000_000n; // 1 Gwei safe fallback
 
 interface ActivityEntry {
   id: string;
+  direction?: "in" | "out";
   to: string;
   amount: string;
-  mode: "PQ" | "ECDSA";
+  mode: "PQ" | "ECDSA" | "IN";
   simulated?: boolean;
   confirming?: boolean;
   timeLabel: string;
@@ -530,11 +532,37 @@ export function App() {
         if (activeWallet.cachedAddress !== targetAddr) {
           updateActiveWallet((prev) => ({ ...prev, cachedAddress: targetAddr }));
         }
-        const [vBal, code] = await Promise.all([
+        const [vBal, code, chainActivity] = await Promise.all([
           publicClient.getBalance({ address: targetAddr }).catch(() => 0n),
           publicClient.getCode({ address: targetAddr }).catch(() => undefined),
+          fetchOnChainActivity(targetAddr).catch(() => []),
         ]);
         setVaultBalanceWei(vBal);
+        if (chainActivity.length > 0) {
+          setActivity((prev) => {
+            const onChainMapped: ActivityEntry[] = chainActivity.map((c) => ({
+              id: c.id,
+              direction: c.direction,
+              to: c.counterparty,
+              amount: c.amount,
+              mode: c.mode,
+              timeLabel: c.timeLabel,
+              keyIndex: c.keyIndex,
+              txHash: c.txHash,
+              digest: c.digest,
+            }));
+            const onChainHashes = new Set(
+              onChainMapped.map((m) => m.txHash?.toLowerCase()).filter(Boolean)
+            );
+            // Keep simulated or still-confirming local entries not yet indexed on QMSScan
+            const localOnly = prev.filter(
+              (p) =>
+                p.simulated ||
+                (p.confirming && (!p.txHash || !onChainHashes.has(p.txHash.toLowerCase())))
+            );
+            return [...localOnly, ...onChainMapped].slice(0, 10);
+          });
+        }
         const deployed = Boolean(code && code !== "0x");
         setIsDeployed(deployed);
 
@@ -933,6 +961,7 @@ export function App() {
     setIsDeployed(false);
     setVaultBalanceWei(0n);
     setRelayerBalanceWei(0n);
+    setActivity([]);
     setTxReceipt(null);
     setLastBurnedKey(null);
     setDrawerOpen(false);
@@ -977,6 +1006,7 @@ export function App() {
     setIsDeployed(false);
     setVaultBalanceWei(0n);
     setRelayerBalanceWei(0n);
+    setActivity([]);
     setTxReceipt(null);
     setLastBurnedKey(null);
     await persistEncryptedState(remaining, nextActiveId, sessionConnected);
@@ -994,6 +1024,7 @@ export function App() {
     setIsDeployed(false);
     setVaultBalanceWei(0n);
     setRelayerBalanceWei(0n);
+    setActivity([]);
     setTxReceipt(null);
     setLastBurnedKey(null);
     setDrawerOpen(false);
@@ -3102,17 +3133,22 @@ export function App() {
                               <div className="tx-card-left">
                                 <span
                                   className={`tx-mode-tag mono ${
-                                    item.mode === "ECDSA" ? "ecdsa" : ""
+                                    item.mode !== "PQ" ? "ecdsa" : ""
                                   }`}
                                 >
                                   {item.mode === "PQ"
                                     ? `PQ #${item.keyIndex ?? 0}`
-                                    : "ECDSA"}
+                                    : item.mode === "IN"
+                                      ? "IN"
+                                      : "ECDSA"}
                                 </span>
                                 <div className="tx-card-meta">
-                                  <span className="activity-amt mono">-{item.amount} QMS</span>
+                                  <span className="activity-amt mono">
+                                    {item.direction === "in" ? "+" : "-"}
+                                    {item.amount} QMS
+                                  </span>
                                   <span className="activity-to mono">
-                                    To {shortAddr(item.to)}
+                                    {item.direction === "in" ? "From" : "To"} {shortAddr(item.to)}
                                   </span>
                                 </div>
                               </div>

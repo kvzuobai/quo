@@ -1,5 +1,6 @@
 import {
   createWalletClient,
+  decodeAbiParameters,
   formatEther,
   http,
   isAddress,
@@ -253,6 +254,147 @@ export async function migrateFromInjectedWallet(
 
   await publicClient.waitForTransactionReceipt({ hash: txHash });
   return txHash;
+}
+
+export interface OnChainActivityItem {
+  id: string;
+  direction: "in" | "out";
+  counterparty: string;
+  amount: string;
+  mode: "PQ" | "ECDSA" | "IN";
+  timeLabel: string;
+  timestampMs: number;
+  keyIndex?: number;
+  txHash: Hex;
+  digest?: Hex;
+}
+
+const PQ_EXECUTED_TOPIC =
+  "0x278060b2c2e9a535f617d79425269413527a7220883655ad9a07ef337deaa393";
+
+function formatShortTimestamp(iso?: string): { label: string; ms: number } {
+  if (!iso) return { label: "", ms: 0 };
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return { label: "", ms: 0 };
+  return {
+    label: d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    ms: d.getTime(),
+  };
+}
+
+function formatTrimmedQms(wei: bigint): string {
+  const n = Number(formatEther(wei));
+  if (!Number.isFinite(n) || n === 0) return "0";
+  if (n >= 1) return n.toFixed(4).replace(/\.?0+$/, "");
+  return n.toFixed(6).replace(/\.?0+$/, "");
+}
+
+/**
+ * Fetches real persistent on-chain activity for a QUO Vault from QMSScan:
+ *  - Outgoing PQ transfers decoded directly from `PQExecuted` contract logs
+ *  - Incoming native QMS transfers from `/transactions`
+ */
+export async function fetchOnChainActivity(
+  vaultAddress: Address
+): Promise<OnChainActivityItem[]> {
+  const lower = vaultAddress.toLowerCase();
+  const items: OnChainActivityItem[] = [];
+  const seenKey = new Set<string>();
+
+  const [logsRes, txsRes] = await Promise.all([
+    fetch(`${SCAN_URL}/api/v2/addresses/${vaultAddress}/logs`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+    fetch(`${SCAN_URL}/api/v2/addresses/${vaultAddress}/transactions`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+  ]);
+
+  // 1. Decode PQExecuted logs (real outgoing PQ transfers)
+  const logItems = (logsRes as { items?: { transaction_hash?: string; block_timestamp?: string; topics?: (string | null)[]; data?: string }[] } | null)?.items ?? [];
+  for (const log of logItems) {
+    if (
+      !log.transaction_hash ||
+      !log.topics ||
+      log.topics[0]?.toLowerCase() !== PQ_EXECUTED_TOPIC ||
+      !log.data
+    ) {
+      continue;
+    }
+    try {
+      const toTopic = log.topics[2];
+      const keyTopic = log.topics[3];
+      const toAddr =
+        toTopic && toTopic.length === 66 ? (`0x${toTopic.slice(26)}` as Address) : vaultAddress;
+      const keyIndex = keyTopic ? Number(BigInt(keyTopic)) : 0;
+      const [valueWei, , txDigest] = decodeAbiParameters(
+        [
+          { type: "uint256" },
+          { type: "uint64" },
+          { type: "bytes32" },
+          { type: "bool" },
+        ],
+        log.data as Hex
+      );
+
+      // Skip 0-value internal admin calls (rotatePQRoot / setGuardian) when target is self
+      if (valueWei === 0n && toAddr.toLowerCase() === lower) continue;
+
+      const ts = formatShortTimestamp(log.block_timestamp);
+      const dedupe = `pq:${log.transaction_hash.toLowerCase()}:${keyIndex}`;
+      if (seenKey.has(dedupe)) continue;
+      seenKey.add(dedupe);
+
+      items.push({
+        id: dedupe,
+        direction: "out",
+        counterparty: toAddr,
+        amount: formatTrimmedQms(valueWei),
+        mode: "PQ",
+        timeLabel: ts.label,
+        timestampMs: ts.ms,
+        keyIndex,
+        txHash: log.transaction_hash as Hex,
+        digest: txDigest,
+      });
+    } catch {
+      // Skip malformed log
+    }
+  }
+
+  // 2. Incoming native QMS transfers
+  const txItems = (txsRes as { items?: { hash?: string; value?: string; timestamp?: string; status?: string; from?: { hash?: string }; to?: { hash?: string } }[] } | null)?.items ?? [];
+  for (const tx of txItems) {
+    if (!tx.hash || tx.status === "error" || !tx.value) continue;
+    let valWei = 0n;
+    try {
+      valWei = BigInt(tx.value);
+    } catch {
+      continue;
+    }
+    if (valWei <= 0n) continue;
+    const toHash = tx.to?.hash?.toLowerCase();
+    const fromHash = tx.from?.hash;
+    if (toHash === lower && fromHash) {
+      const dedupe = `in:${tx.hash.toLowerCase()}`;
+      if (seenKey.has(dedupe)) continue;
+      seenKey.add(dedupe);
+      const ts = formatShortTimestamp(tx.timestamp);
+      items.push({
+        id: dedupe,
+        direction: "in",
+        counterparty: fromHash,
+        amount: formatTrimmedQms(valWei),
+        mode: "IN",
+        timeLabel: ts.label,
+        timestampMs: ts.ms,
+        txHash: tx.hash as Hex,
+      });
+    }
+  }
+
+  items.sort((a, b) => b.timestampMs - a.timestampMs);
+  return items.slice(0, 10);
 }
 
 export async function migrateFromEoaPrivateKey(
