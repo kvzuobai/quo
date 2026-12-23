@@ -1,5 +1,5 @@
 /**
- * Browser-native Post-Quantum XMSS/WOTS Signer (keccak256, w=16, height=4 -> 16 one-time keys).
+ * Browser-native Post-Quantum WOTS + Merkle tree Signer (keccak256, w=16, height=4 -> 16 one-time keys).
  * Matches contracts/src/PQVerifier.sol and contracts/src/QuovPQAccount.sol byte-for-byte.
  */
 import {

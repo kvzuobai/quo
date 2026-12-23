@@ -3298,7 +3298,7 @@ export function App() {
                         <Shield size={16} color="var(--muted)" />
                         <div className="empty-state-title">No transactions yet</div>
                         <div className="empty-state-sub">
-                          Send QMS or run Simulate PQ Send to inspect an on-chain WOTS+ proof card.
+                          Send QMS or run Simulate PQ Send to inspect an on-chain WOTS proof card.
                         </div>
                       </div>
                     ) : (
@@ -3373,7 +3373,7 @@ export function App() {
                                 <div className="tx-proof-row">
                                   <span className="label">Signature</span>
                                   <span className="value mono">
-                                    WOTS+ {WOTS_LEN} chains · Depth {TREE_HEIGHT}
+                                    WOTS {WOTS_LEN} chains · Depth {TREE_HEIGHT}
                                   </span>
                                 </div>
                               )}
@@ -3496,7 +3496,7 @@ export function App() {
                             <div>Digest: {shortAddr(txReceipt.proof.digest)}</div>
                             <div>Root: {shortAddr(txReceipt.proof.root)}</div>
                             <div>
-                              WOTS+ {WOTS_LEN} chains · Merkle depth {TREE_HEIGHT} · Seal #
+                              WOTS {WOTS_LEN} chains · Merkle depth {TREE_HEIGHT} · Seal #
                               {txReceipt.proof.keyIndex}
                             </div>
                           </div>
@@ -3781,13 +3781,13 @@ export function App() {
                 <div key="vault" className={`tab-panel slide-${tabDir}`}>
                   <section className="section">
                     <div className="row">
-                      <span className="label">WOTS+ Merkle Seals</span>
+                      <span className="label">WOTS Merkle Seals</span>
                       <span className="value mono">
                         {remainingKeys} / {MAX_KEYS} left
                       </span>
                     </div>
 
-                    <div className="key-dots" aria-label="16 One-Time WOTS+ Merkle Seals">
+                    <div className="key-dots" aria-label="16 One-Time WOTS Merkle Seals">
                       {Array.from({ length: MAX_KEYS }, (_, i) => {
                         const isUsed = activeWallet.usedKeys.includes(i);
                         const isNext = !isUsed && i === nextAvailableKey;

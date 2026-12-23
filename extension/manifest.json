@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "QUO",
   "version": "0.2.0",
-  "description": "Post-Quantum Smart Account wallet for QMS Network (Chain ID 19480) with on-chain XMSS/WOTS signing.",
+  "description": "Post-Quantum Smart Account wallet for QMS Network (Chain ID 19480) with on-chain WOTS + Merkle tree signing.",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
