@@ -1,6 +1,6 @@
-# QUO — Quantum-Unbreakable One-Time Wallet for QMS Network
+# QUO — Post-Quantum One-Time Wallet for QMS Network
 
-**QUO** (*Quantum-Unbreakable One-Time*) is a standalone Post-Quantum Smart Account wallet (**Web + Chrome Extension MV3**) built natively for **QMS Network** (Chain ID `19480`) using pure `keccak256` hash-based **XMSS/WOTS** signatures verified on-chain.
+**QUO** (*Post-Quantum One-Time Vault*) is a standalone Post-Quantum Smart Account wallet (**Web + Chrome Extension MV3**) built natively for **QMS Network** (Chain ID `19480`) using pure `keccak256` **hash-based Winternitz one-time signatures (WOTS) + Merkle tree** verified on-chain.
 
 ---
 
@@ -14,7 +14,7 @@ QMS Network secures consensus (`Casimir` PoUW) and hybrid post-quantum finality 
 
 ### Key Product & Security Features
 1. **Strict PQ-Only Mode (`ecdsaDailyLimit = 0` default):** Every transfer and privileged mutation (`rotatePQRoot`, `setECDSADailyLimit`, `setGuardian`, `cancelRecovery`) enforces `onlyPQExecution` (`msg.sender == address(this) && _inPQExecution`).
-2. **One-Time Key Replay Guard + Domain Separation (`PQVerifier.sol`):** Verifies 67 WOTS chains (`w=16`) + 4-level XMSS Merkle proof over domain-separated digest (`"QUOV_PQ_V1"`, `chainid`, `address(this)`, `keyGeneration`, `keyIndex`, `pqNonce`, `to`, `value`, `minCallGas`, `keccak256(data)`), permanently burning `usedKeyBitmap` before external calls (`nonReentrant`), with `LastKeyMustRotateRoot` protection.
+2. **One-Time Key Replay Guard + Domain Separation (`PQVerifier.sol`):** Verifies 67 Winternitz one-time signature (WOTS) chains (`w=16`) + 4-level Merkle tree proof over a domain-separated digest (`"QUOV_PQ_V1"`, `chainid`, `address(this)`, `keyGeneration`, `keyIndex`, `pqNonce`, `to`, `value`, `minCallGas`, `keccak256(data)`), permanently burning `usedKeyBitmap` before external calls (`nonReentrant`), with `LastKeyMustRotateRoot` protection.
 3. **3-Layer Non-Custodial Recovery (Zero Raw Seed Exposure):**
    - **Layer 1 (Extension — 0s wait):** Automatic encrypted sync (`PBKDF2 250k + AES-256-GCM`) via `chrome.storage.sync`.
    - **Layer 2 (Web & Extension — 0s wait):** Encrypted `.quo` backup & instant restore (auto-downloaded after on-chain `Rotate Seals`).
@@ -32,9 +32,9 @@ QMS Network secures consensus (`Casimir` PoUW) and hybrid post-quantum finality 
 
 ### Measured Benchmarks & Verification
 - **On-chain PQ verification + transfer (`executeWithPQ`):** **`246,451 gas`** (pure `keccak256`, no hard fork or L1 precompile required)
-- **Browser XMSS/WOTS signing (`web/src/pqCrypto.ts`):** **~11 ms**
-- **Foundry Suite:** **18/18 tests PASS** (16 adversarial unit tests + 2 stateful invariant fuzz tests across **256,000 randomized ECDSA attack calls**)
-- **Independent Harness Auditor (`harness/auditor.py`):** **`APPROVED` (10/10 checks PASS)** including Solidity/TS crypto parity, non-exportable vault (`REG-007`), and E2E relayer safety (`REG-008`).
+- **Browser WOTS + Merkle tree signing (`web/src/pqCrypto.ts`):** **~11 ms**
+- **Foundry Suite:** **18/18 tests PASS** (16 adversarial unit tests + 2 stateful invariant fuzz tests across **128,000 randomized ECDSA attack calls** on a `0.1 QMS` daily-limit configuration)
+- **Independent Harness Auditor (`harness/auditor.py`):** **`APPROVED` (12/12 checks PASS)** including Solidity/TS crypto parity, non-exportable vault (`REG-007`), E2E relayer safety (`REG-008`), independent CREATE2 salt (`REG-009`), and frontend/relayer hardening (`REG-010`).
 
 ---
 
@@ -44,7 +44,7 @@ QMS Network secures consensus (`Casimir` PoUW) and hybrid post-quantum finality 
 # 1. Run 18 Foundry adversarial & stateful invariant fuzz tests
 cd contracts && forge test -vv
 
-# 2. Run independent 10-check auditor gate
+# 2. Run independent 12-check auditor gate
 python harness/auditor.py
 
 # 3. Run wallet web app (includes local /api/relay dev middleware)

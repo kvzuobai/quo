@@ -599,6 +599,42 @@ export function App() {
           });
         }
         const deployed = Boolean(code && code !== "0x");
+
+        // Auto-upgrade legacy undeployed vaults whose deploySalt === pqSeed before first deploy
+        if (
+          !deployed &&
+          !activeWallet.customVaultAddress &&
+          activeWallet.deploySalt.toLowerCase() === activeWallet.pqSeed.toLowerCase() &&
+          vBal === 0n
+        ) {
+          const freshSalt: Hex = generateRandomSeed();
+          const freshPredicted = await publicClient
+            .readContract({
+              address: FACTORY_ADDRESS,
+              abi: FACTORY_ABI,
+              functionName: "predictAccountAddress",
+              args: [
+                relayerAccount.address,
+                activeWallet.deployRoot,
+                zeroAddress,
+                0n,
+                freshSalt,
+              ],
+            })
+            .catch(() => null);
+          if (seq !== syncSeqRef.current || activeIdRef.current !== targetWalletId) return;
+          updateActiveWallet((prev) => ({
+            ...prev,
+            deploySalt: freshSalt,
+            cachedAddress: freshPredicted ?? undefined,
+          }));
+          if (freshPredicted) {
+            setVaultAddress(freshPredicted);
+          }
+          setIsDeployed(false);
+          return;
+        }
+
         setIsDeployed(deployed);
 
         if (deployed) {
@@ -1532,6 +1568,25 @@ export function App() {
         let txHash: Hex | undefined;
         let isConfirmingAsync = false;
         if (doLiveBroadcast && vaultAddress) {
+          // Defense-in-depth: never deploy an undeployed legacy vault with deploySalt === pqSeed
+          if (
+            !isDeployed &&
+            !activeWallet.customVaultAddress &&
+            activeWallet.deploySalt.toLowerCase() === activeWallet.pqSeed.toLowerCase()
+          ) {
+            if (vaultBalanceWei === 0n) {
+              const freshSalt: Hex = generateRandomSeed();
+              updateActiveWallet((prev) => ({
+                ...prev,
+                deploySalt: freshSalt,
+                cachedAddress: undefined,
+              }));
+            }
+            throw new Error(
+              "Legacy vault salt matched PQ seed and was blocked before deploy. Refresh to use the upgraded salt."
+            );
+          }
+
           // C-1: Burn & persist keyIndex BEFORE broadcasting signature to network
           await reserveAndPersistPQKey(bundle.keyIndex);
 
@@ -2503,7 +2558,7 @@ export function App() {
                 </div>
               </div>
               <div className="auth-brand roman">QUO</div>
-              <div className="auth-sub">Quantum-Unbreakable One-Time</div>
+              <div className="auth-sub">Post-Quantum One-Time Vault</div>
             </div>
 
             <div className="seg-bar" role="tablist" aria-label="Wallet setup">
@@ -2688,7 +2743,7 @@ export function App() {
                 </div>
               </div>
               <div className="auth-brand roman">QUO</div>
-              <div className="auth-sub">Quantum-Unbreakable One-Time</div>
+              <div className="auth-sub">Post-Quantum One-Time Vault</div>
             </div>
 
             <form className="auth-form" onSubmit={handleUnlock} noValidate>
@@ -3726,13 +3781,13 @@ export function App() {
                 <div key="vault" className={`tab-panel slide-${tabDir}`}>
                   <section className="section">
                     <div className="row">
-                      <span className="label">XMSS Seals</span>
+                      <span className="label">WOTS+ Merkle Seals</span>
                       <span className="value mono">
                         {remainingKeys} / {MAX_KEYS} left
                       </span>
                     </div>
 
-                    <div className="key-dots" aria-label="16 One-Time XMSS Seals">
+                    <div className="key-dots" aria-label="16 One-Time WOTS+ Merkle Seals">
                       {Array.from({ length: MAX_KEYS }, (_, i) => {
                         const isUsed = activeWallet.usedKeys.includes(i);
                         const isNext = !isUsed && i === nextAvailableKey;
