@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "QUO — Quantum-Unbreakable One-Time Wallet",
+  "name": "QUO",
   "version": "0.2.0",
-  "description": "Quantum-Unbreakable One-Time (QUO) Post-Quantum Smart Account wallet for QMS Network (Chain ID 19480) with on-chain XMSS/WOTS signing.",
+  "description": "Post-Quantum Smart Account wallet for QMS Network (Chain ID 19480) with on-chain XMSS/WOTS signing.",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "QUO — Post-Quantum QMS Wallet",
+    "default_title": "QUO",
     "default_popup": "index.html",
     "default_icon": {
       "16": "icons/icon-16.png",
@@ -24,6 +24,7 @@
   "permissions": ["storage"],
   "host_permissions": [
     "https://rpc.testnet.qms.finance/*",
-    "https://testnet.qmsscan.io/*"
+    "https://testnet.qmsscan.io/*",
+    "https://quo-vert.vercel.app/*"
   ]
 }

@@ -589,15 +589,36 @@ export function App() {
           if (onChainSpent !== null) {
             setSpentToday(Number(formatEther(onChainSpent)));
           }
-          updateActiveWallet((prev) => ({
-            ...prev,
-            keyGen: onChainGen !== null ? Number(onChainGen) : prev.keyGen,
-            pqNonce: onChainNonce !== null ? onChainNonce.toString() : prev.pqNonce,
-            usedKeys: onChainBitmap !== null ? bitmapToUsedKeys(Number(onChainBitmap)) : prev.usedKeys,
-            ecdsaLimit: onChainLimit !== null ? formatEther(onChainLimit) : prev.ecdsaLimit,
-            guardian:
-              liveGuardian && liveGuardian !== zeroAddress ? liveGuardian : prev.guardian,
-          }));
+          updateActiveWallet((prev) => {
+            const nextGen = onChainGen !== null ? Number(onChainGen) : prev.keyGen;
+            const nextNonce = onChainNonce !== null ? onChainNonce.toString() : prev.pqNonce;
+            const nextUsed =
+              onChainBitmap !== null ? bitmapToUsedKeys(Number(onChainBitmap)) : prev.usedKeys;
+            const nextLimit = onChainLimit !== null ? formatEther(onChainLimit) : prev.ecdsaLimit;
+            const nextGuardian =
+              liveGuardian && liveGuardian !== zeroAddress ? liveGuardian : prev.guardian;
+
+            const sameUsed =
+              prev.usedKeys.length === nextUsed.length &&
+              prev.usedKeys.every((k, idx) => k === nextUsed[idx]);
+            if (
+              prev.keyGen === nextGen &&
+              prev.pqNonce === nextNonce &&
+              sameUsed &&
+              prev.ecdsaLimit === nextLimit &&
+              prev.guardian === nextGuardian
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              keyGen: nextGen,
+              pqNonce: nextNonce,
+              usedKeys: nextUsed,
+              ecdsaLimit: nextLimit,
+              guardian: nextGuardian,
+            };
+          });
         } else {
           setOnChainGuardian(null);
           setPendingRecoveryRoot(null);
@@ -615,6 +636,28 @@ export function App() {
       void syncChainState();
     }
   }, [authView, activeId, sessionConnected, syncChainState, activeWallet]);
+
+  // Auto-refresh balance every 15s and on tab focus (no manual Refresh click needed)
+  useEffect(() => {
+    if (authView !== "unlocked" || !sessionConnected || !activeWallet) return;
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        void syncChainState();
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void syncChainState();
+      }
+    }, 15_000);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [authView, sessionConnected, activeWallet, syncChainState]);
 
   useEffect(() => {
     if (editingRefPrice) {
@@ -1103,6 +1146,11 @@ export function App() {
     relayerAccount,
   ]);
 
+  const otherVaultsKey = useMemo(
+    () => otherOwnVaults.map((v) => `${v.name}:${v.address.toLowerCase()}`).join("|"),
+    [otherOwnVaults]
+  );
+
   // Instant (<200ms) Recipient Safety Pre-Check whenever a valid 0x address is entered
   useEffect(() => {
     const trimmed = recipient.trim();
@@ -1198,7 +1246,8 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [recipient, activeAddress, otherOwnVaults]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recipient, activeAddress, otherVaultsKey]);
 
   const showRecipientError = Boolean(recipientError && (touchedRecipient || submitAttempted));
   const showAmountError = Boolean(amountError && (touchedAmount || submitAttempted));

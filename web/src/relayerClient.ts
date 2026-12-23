@@ -1,6 +1,17 @@
 import type { Address, Hex } from "viem";
 
-const RELAY_URL = (import.meta.env.VITE_RELAY_URL as string | undefined) || "/api/relay";
+const DEFAULT_EXTENSION_RELAY_URL = "https://quo-vert.vercel.app/api/relay";
+
+function resolveRelayUrl(): string {
+  const envUrl = import.meta.env.VITE_RELAY_URL as string | undefined;
+  if (envUrl) return envUrl;
+  if (typeof window !== "undefined" && window.location.protocol === "chrome-extension:") {
+    return DEFAULT_EXTENSION_RELAY_URL;
+  }
+  return "/api/relay";
+}
+
+const RELAY_URL = resolveRelayUrl();
 
 export interface RelayDeploySpec {
   accountOwner: Address;
