@@ -173,7 +173,10 @@ function deriveDeterministicRelayerKey(pqSeed: Hex): Hex {
 
 function buildVaultAccount(index: number): QuoVaultAccount {
   const pqSeed: Hex = generateRandomSeed();
-  const relayerKey: Hex = deriveDeterministicRelayerKey(pqSeed);
+  // CRITICAL: deploySalt and relayerKey MUST be cryptographically independent from pqSeed
+  // because deploySalt is published on-chain in createAccount/createAccountFor calldata!
+  const deploySalt: Hex = generateRandomSeed();
+  const relayerKey: Hex = generateRandomSeed();
 
   const initialKeyset = deriveXMSSKeyset(pqSeed);
   return {
@@ -181,7 +184,7 @@ function buildVaultAccount(index: number): QuoVaultAccount {
     name: `Vault ${index}`,
     importKind: "pq",
     pqSeed,
-    deploySalt: pqSeed,
+    deploySalt,
     deployRoot: initialKeyset.root,
     relayerKey,
     keyGen: 1,

@@ -126,6 +126,15 @@ def run_audit() -> dict[str, Any]:
         "All 4 PQ write flows use /api/relay with gas-threshold check, no EOA seed derivation, QMSScan auto-scan active",
     )
 
+    # 6c. REG-009: CRITICAL — Never reuse secret pqSeed as public CREATE2 deploySalt
+    no_seed_as_salt = ("deploySalt: pqSeed" not in app_tsx) and ("deploySalt:pqSeed" not in app_tsx)
+    record(
+        "reg_009_no_pqseed_as_public_salt",
+        no_seed_as_salt,
+        "CRITICAL",
+        "CREATE2 deploySalt is cryptographically independent from secret pqSeed",
+    )
+
     # 7. RULE-003a: Executable Foundry adversarial + stateful invariant fuzz tests (>= 14 tests)
     rc_forge, out_forge = _run_cmd(["forge", "test"], ROOT_DIR / "contracts")
     passed_match = re.search(r"(\d+)\s+tests\s+passed,\s+0\s+failed", out_forge)
