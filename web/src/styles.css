@@ -3112,6 +3112,50 @@ body {
   border-radius: 999px;
 }
 
+/* Mobile-first full-bleed 100dvh + Chrome Extension popup safe */
+@media (max-width: 480px) {
+  html,
+  body {
+    width: 100%;
+    min-width: 320px;
+    min-height: 100dvh;
+    background: #071033;
+  }
+
+  #root {
+    width: 100%;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .wallet-surface {
+    width: 100%;
+    min-height: 100dvh;
+    border: none;
+    border-top: none;
+    border-radius: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .auth-screen {
+    min-height: 100dvh;
+    padding: max(24px, env(safe-area-inset-top, 24px)) 20px max(24px, env(safe-area-inset-bottom, 24px));
+  }
+
+  /* Prevent iOS Safari auto-zoom on focus (requires >= 16px) */
+  .input,
+  .secret-input,
+  .ref-input {
+    font-size: 16px;
+  }
+
+  .btn,
+  .btn-cta {
+    min-height: 46px;
+  }
+}
+
 /* ==========================================================================
    FLAGSHIP MOTION SYSTEM: NATIVE SPRING DETAILS, DIRECTIONAL BLUR-SLIDE,
    CURSOR SPECULAR GLASS LIGHT & FLOATING LIQUID TOAST (60FPS GPU)
