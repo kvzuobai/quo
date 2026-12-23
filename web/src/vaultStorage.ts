@@ -5,6 +5,8 @@ export const CHROME_SYNC_PREF_KEY = "quo_chrome_sync_enabled_v1";
 export const BACKUP_FLAG_KEY = "quo_backup_downloaded_v1";
 export const LEGACY_KEYS_TO_PURGE = ["quo_wallets_v1", "quo_auth_v1", "quov_wallet_v1"];
 export const PBKDF2_ITERATIONS = 250_000;
+export const MIN_PBKDF2_ITERATIONS = 100_000;
+export const MAX_PBKDF2_ITERATIONS = 2_000_000;
 
 export type ImportKind = "pq" | "eoa";
 
@@ -48,12 +50,29 @@ export interface QuoVaultPayload {
 export interface SessionCrypto {
   key: CryptoKey;
   salt: Uint8Array;
+  iterations: number;
 }
 
 interface ChromeStorageArea {
   get: (keys: string | string[]) => Promise<Record<string, unknown>>;
   set: (items: Record<string, unknown>) => Promise<void>;
   remove: (keys: string | string[]) => Promise<void>;
+}
+
+// Serialized persistence queue to prevent out-of-order async overwrites (C-3)
+let persistChain: Promise<unknown> = Promise.resolve();
+
+export function runSerializedVaultOp<T>(fn: () => Promise<T>): Promise<T> {
+  const exec = async () => {
+    const nav = typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: { request: <R>(name: string, cb: () => Promise<R>) => Promise<R> } }) : undefined;
+    if (nav?.locks && typeof nav.locks.request === "function") {
+      return nav.locks.request("quo-vault-storage-lock", fn);
+    }
+    return fn();
+  };
+  const next = persistChain.then(exec, exec);
+  persistChain = next.catch(() => undefined);
+  return next;
 }
 
 function getChromeSyncArea(): ChromeStorageArea | null {
@@ -135,25 +154,43 @@ export function validateEncryptedBlob(raw: unknown): EncryptedVaultBlob | null {
   if (!raw || typeof raw !== "object") return null;
   const parsed = raw as Partial<EncryptedVaultBlob>;
   if (
-    parsed.version === 1 &&
-    typeof parsed.saltB64 === "string" &&
-    typeof parsed.ivB64 === "string" &&
-    typeof parsed.ctB64 === "string"
+    parsed.version !== 1 ||
+    typeof parsed.saltB64 !== "string" ||
+    typeof parsed.ivB64 !== "string" ||
+    typeof parsed.ctB64 !== "string"
   ) {
-    return {
-      version: 1,
-      format: "QUO_ENCRYPTED_VAULT_V1",
-      kdf: "PBKDF2-SHA256",
-      iterations:
-        typeof parsed.iterations === "number" ? parsed.iterations : PBKDF2_ITERATIONS,
-      saltB64: parsed.saltB64,
-      ivB64: parsed.ivB64,
-      ctB64: parsed.ctB64,
-      vaultCount: typeof parsed.vaultCount === "number" ? parsed.vaultCount : 1,
-      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : undefined,
-    };
+    return null;
   }
-  return null;
+  // H-2: Enforce KDF algorithm & safe iterations bounds (prevent downgrade to 1 or DoS 1e9)
+  if (parsed.kdf !== undefined && parsed.kdf !== "PBKDF2-SHA256") {
+    return null;
+  }
+  const iters = typeof parsed.iterations === "number" ? parsed.iterations : PBKDF2_ITERATIONS;
+  if (!Number.isInteger(iters) || iters < MIN_PBKDF2_ITERATIONS || iters > MAX_PBKDF2_ITERATIONS) {
+    return null;
+  }
+  try {
+    const salt = base64ToBytes(parsed.saltB64);
+    const iv = base64ToBytes(parsed.ivB64);
+    const ct = base64ToBytes(parsed.ctB64);
+    if (salt.length < 16 || iv.length !== 12 || ct.length < 16) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  return {
+    version: 1,
+    format: "QUO_ENCRYPTED_VAULT_V1",
+    kdf: "PBKDF2-SHA256",
+    iterations: iters,
+    saltB64: parsed.saltB64,
+    ivB64: parsed.ivB64,
+    ctB64: parsed.ctB64,
+    vaultCount: typeof parsed.vaultCount === "number" && parsed.vaultCount > 0 ? parsed.vaultCount : 1,
+    updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : undefined,
+  };
 }
 
 export async function deriveVaultAesKey(
@@ -197,7 +234,8 @@ export async function encryptVaultPayload(
     version: 1,
     format: "QUO_ENCRYPTED_VAULT_V1",
     kdf: "PBKDF2-SHA256",
-    iterations: PBKDF2_ITERATIONS,
+    // H-2: Always preserve the exact iterations used to derive session.key
+    iterations: session.iterations,
     saltB64: bytesToBase64(session.salt),
     ivB64: bytesToBase64(iv),
     ctB64: bytesToBase64(new Uint8Array(ctBuf)),
@@ -210,10 +248,12 @@ export async function decryptVaultBlob(
   blob: EncryptedVaultBlob,
   password: string
 ): Promise<{ payload: QuoVaultPayload; session: SessionCrypto }> {
-  const salt = base64ToBytes(blob.saltB64);
-  const iv = base64ToBytes(blob.ivB64);
-  const ct = base64ToBytes(blob.ctB64);
-  const key = await deriveVaultAesKey(password, salt, blob.iterations || PBKDF2_ITERATIONS);
+  const validated = validateEncryptedBlob(blob);
+  if (!validated) throw new Error("Invalid encrypted vault format");
+  const salt = base64ToBytes(validated.saltB64);
+  const iv = base64ToBytes(validated.ivB64);
+  const ct = base64ToBytes(validated.ctB64);
+  const key = await deriveVaultAesKey(password, salt, validated.iterations);
   const ptBuf = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: toArrayBuffer(iv) },
     key,
@@ -223,7 +263,21 @@ export async function decryptVaultBlob(
   if (parsed.version !== 1 || !Array.isArray(parsed.wallets) || parsed.wallets.length === 0) {
     throw new Error("Corrupted vault payload");
   }
-  return { payload: parsed, session: { key, salt } };
+  // M-4: Basic schema validation on decrypted wallets
+  for (const w of parsed.wallets) {
+    if (
+      !w ||
+      typeof w.id !== "string" ||
+      typeof w.pqSeed !== "string" ||
+      !/^0x[0-9a-fA-F]{64}$/.test(w.pqSeed) ||
+      typeof w.deploySalt !== "string" ||
+      typeof w.deployRoot !== "string" ||
+      !Array.isArray(w.usedKeys)
+    ) {
+      throw new Error("Corrupted wallet entry in vault");
+    }
+  }
+  return { payload: parsed, session: { key, salt, iterations: validated.iterations } };
 }
 
 export function loadEncryptedBlobLocal(): EncryptedVaultBlob | null {
@@ -253,33 +307,40 @@ export async function loadEncryptedBlobFromChromeSync(): Promise<EncryptedVaultB
 export async function saveEncryptedBlob(
   blob: EncryptedVaultBlob,
   syncToChrome = getChromeSyncEnabled()
-): Promise<{ syncedToChrome: boolean; syncError?: string }> {
-  const serialized = JSON.stringify(blob);
-  try {
-    window.localStorage.setItem(ENC_VAULT_KEY, serialized);
-    for (const k of LEGACY_KEYS_TO_PURGE) {
-      window.localStorage.removeItem(k);
+): Promise<{ savedLocal: boolean; syncedToChrome: boolean; syncError?: string }> {
+  return runSerializedVaultOp(async () => {
+    const serialized = JSON.stringify(blob);
+    let savedLocal = false;
+    try {
+      window.localStorage.setItem(ENC_VAULT_KEY, serialized);
+      for (const k of LEGACY_KEYS_TO_PURGE) {
+        window.localStorage.removeItem(k);
+      }
+      savedLocal = true;
+    } catch {
+      savedLocal = false;
     }
-  } catch {
-    // Ignore restricted localStorage errors
-  }
 
-  if (syncToChrome) {
-    const syncArea = getChromeSyncArea();
-    if (syncArea) {
-      try {
-        // chrome.storage.sync QUOTA_BYTES_PER_ITEM is 8,192 bytes
-        if (serialized.length <= 7800) {
-          await syncArea.set({ [ENC_VAULT_KEY]: serialized });
-          return { syncedToChrome: true };
+    if (syncToChrome) {
+      const syncArea = getChromeSyncArea();
+      if (syncArea) {
+        try {
+          if (serialized.length <= 7800) {
+            await syncArea.set({ [ENC_VAULT_KEY]: serialized });
+            return { savedLocal, syncedToChrome: true };
+          }
+          return {
+            savedLocal,
+            syncedToChrome: false,
+            syncError: "Vault exceeds 8KB Chrome Sync limit — use .quo backup.",
+          };
+        } catch (err) {
+          return { savedLocal, syncedToChrome: false, syncError: (err as Error).message };
         }
-        return { syncedToChrome: false, syncError: "Vault exceeds 8KB Chrome Sync item limit" };
-      } catch (err) {
-        return { syncedToChrome: false, syncError: (err as Error).message };
       }
     }
-  }
-  return { syncedToChrome: false };
+    return { savedLocal, syncedToChrome: false };
+  });
 }
 
 export async function clearChromeSyncBlob(): Promise<void> {
@@ -312,7 +373,7 @@ export function downloadEncryptedQuoBackup(blob: EncryptedVaultBlob): void {
     {
       ...blob,
       format: "QUO_ENCRYPTED_VAULT_V1",
-      note: "Encrypted with PBKDF2-SHA256 (250k) + AES-256-GCM. Safe to store on Drive/USB; requires your QUO password to unlock.",
+      note: "Encrypted with PBKDF2-SHA256 + AES-256-GCM. Safe to store on Drive/USB; requires your QUO password to unlock.",
     },
     null,
     2
@@ -326,7 +387,7 @@ export function downloadEncryptedQuoBackup(blob: EncryptedVaultBlob): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   setBackupDownloadedFlag(true);
 }
 

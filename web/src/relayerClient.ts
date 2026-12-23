@@ -68,7 +68,7 @@ export async function relayExecuteWithPQ(
     deployTxHash?: Hex;
     error?: string;
   };
-  if (!res.ok || !data.txHash) {
+  if (!res.ok || !data.txHash || !/^0x[0-9a-fA-F]{64}$/.test(data.txHash)) {
     throw new Error(data.error || `Relayer error (${res.status})`);
   }
   return { txHash: data.txHash, deployTxHash: data.deployTxHash };

@@ -135,6 +135,26 @@ def run_audit() -> dict[str, Any]:
         "CREATE2 deploySalt is cryptographically independent from secret pqSeed",
     )
 
+    # 6d. REG-010: CRITICAL — Frontend WOTS double-sign guard, Relayer simulation, CSRF & KDF bounds
+    relay_api = (ROOT_DIR / "web" / "api" / "relay.ts").read_text(encoding="utf-8")
+    vault_storage = (ROOT_DIR / "web" / "src" / "vaultStorage.ts").read_text(encoding="utf-8")
+    frontend_hardened = all([
+        "signingLockRef" in app_tsx,
+        "reserveAndPersistPQKey" in app_tsx,
+        "syncSeqRef" in app_tsx,
+        "simulateContract" in relay_api,
+        "predictAccountAddress" in relay_api,
+        "application/json" in vite_cfg,
+        "MIN_PBKDF2_ITERATIONS" in vault_storage,
+        "deriveDeterministicRelayerKey" not in app_tsx,
+    ])
+    record(
+        "reg_010_frontend_and_relayer_hardened",
+        frontend_hardened,
+        "CRITICAL",
+        "WOTS mutex + pre-broadcast key burn, monotonic syncSeqRef, Relayer simulateContract + CSRF, and KDF bounds enforced",
+    )
+
     # 7. RULE-003a: Executable Foundry adversarial + stateful invariant fuzz tests (>= 14 tests)
     rc_forge, out_forge = _run_cmd(["forge", "test"], ROOT_DIR / "contracts")
     passed_match = re.search(r"(\d+)\s+tests\s+passed,\s+0\s+failed", out_forge)

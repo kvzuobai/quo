@@ -10,16 +10,18 @@ import {
   http,
   isAddress,
   parseAbi,
+  zeroHash,
   type Address,
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
+const HEX32_RE = /^0x[0-9a-fA-F]{64}$/;
+const HEX_DATA_RE = /^0x([0-9a-fA-F]{2})*$/;
+const MAX_BODY_BYTES = 16_384;
+
 function loadRelayerKeyFromEnv(): Hex | null {
-  const envCandidates = [
-    process.env.RELAYER_PRIVATE_KEY,
-    process.env.PRIVATE_KEY,
-  ];
+  const envCandidates = [process.env.RELAYER_PRIVATE_KEY, process.env.PRIVATE_KEY];
   for (const c of envCandidates) {
     if (c && /^(?:0x)?[0-9a-fA-F]{64}$/.test(c.trim())) {
       const t = c.trim();
@@ -56,10 +58,12 @@ function quoLocalRelayerPlugin(): Plugin {
     "0x93164B0a22a69a7cc4fEBBaD39dB2E1D0F0c88D1") as Address;
 
   const factoryAbi = parseAbi([
+    "function predictAccountAddress(address accountOwner, bytes32 pqRoot, address guardian, uint256 ecdsaDailyLimit, bytes32 salt) view returns (address)",
     "function createAccountFor(address accountOwner, bytes32 pqRoot, address guardian, uint256 ecdsaDailyLimit, bytes32 salt) returns (address)",
   ]);
 
   const accountAbi = parseAbi([
+    "function pqRoot() view returns (bytes32)",
     "function executeWithPQ(address to, uint256 value, bytes data, uint256 minCallGas, uint256 keyIndex, bytes32[] sig, bytes32[] merkleProof) returns (bool, bytes)",
   ]);
 
@@ -68,6 +72,20 @@ function quoLocalRelayerPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use("/api/relay", async (req, res) => {
         res.setHeader("Content-Type", "application/json");
+
+        // C-5: Block cross-site CSRF on localhost dev server
+        const origin = req.headers.origin;
+        if (
+          origin &&
+          !origin.startsWith("http://localhost:") &&
+          !origin.startsWith("http://127.0.0.1:") &&
+          !origin.startsWith("chrome-extension://")
+        ) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ error: "Cross-origin request blocked" }));
+          return;
+        }
+
         const key = loadRelayerKeyFromEnv();
         if (!key) {
           res.statusCode = 503;
@@ -101,11 +119,28 @@ function quoLocalRelayerPlugin(): Plugin {
           return;
         }
 
+        // C-5: Require application/json to block simple text/plain CSRF
+        const ct = String(req.headers["content-type"] || "");
+        if (!ct.toLowerCase().includes("application/json")) {
+          res.statusCode = 415;
+          res.end(JSON.stringify({ error: "Content-Type must be application/json" }));
+          return;
+        }
+
         try {
           const chunks: Buffer[] = [];
+          let totalBytes = 0;
           for await (const chunk of req) {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > MAX_BODY_BYTES) {
+              res.statusCode = 413;
+              res.end(JSON.stringify({ error: "Payload too large" }));
+              return;
+            }
+            chunks.push(buf);
           }
+
           const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as {
             vaultAddress: Address;
             needsDeploy?: boolean;
@@ -125,9 +160,29 @@ function quoLocalRelayerPlugin(): Plugin {
             merkleProof: Hex[];
           };
 
-          if (!body || !isAddress(body.vaultAddress) || !isAddress(body.to)) {
+          if (
+            !body ||
+            !isAddress(body.vaultAddress) ||
+            !isAddress(body.to) ||
+            !Number.isInteger(body.keyIndex) ||
+            body.keyIndex < 0 ||
+            body.keyIndex >= 16 ||
+            !Array.isArray(body.sig) ||
+            body.sig.length !== 67 ||
+            !body.sig.every((s) => typeof s === "string" && HEX32_RE.test(s)) ||
+            !Array.isArray(body.merkleProof) ||
+            body.merkleProof.length !== 4 ||
+            !body.merkleProof.every((p) => typeof p === "string" && HEX32_RE.test(p))
+          ) {
             res.statusCode = 400;
-            res.end(JSON.stringify({ error: "Invalid vaultAddress or recipient" }));
+            res.end(JSON.stringify({ error: "Invalid PQ relay payload" }));
+            return;
+          }
+
+          const callData = (body.data || "0x") as Hex;
+          if (!HEX_DATA_RE.test(callData) || callData.length > 2048) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: "Invalid or oversized calldata" }));
             return;
           }
 
@@ -140,7 +195,7 @@ function quoLocalRelayerPlugin(): Plugin {
             res.statusCode = 503;
             res.end(
               JSON.stringify({
-                error: `QUO Relayer (${account.address.slice(0, 6)}...${account.address.slice(-4)}) is out of testnet QMS for gas — send ~0.05 QMS to it from Faucet.`,
+                error: `QUO Relayer (${account.address.slice(0, 6)}...${account.address.slice(-4)}) is out of testnet QMS for gas.`,
               })
             );
             return;
@@ -152,51 +207,109 @@ function quoLocalRelayerPlugin(): Plugin {
             transport: http(),
           });
 
+          const existingCode = await publicClient.getCode({ address: body.vaultAddress });
+          const isAlreadyDeployed = Boolean(existingCode && existingCode !== "0x");
+
           let deployTxHash: Hex | undefined;
-          if (body.needsDeploy && body.deploySpec) {
-            const code = await publicClient.getCode({ address: body.vaultAddress });
-            if (!code || code === "0x") {
-              deployTxHash = await walletClient.writeContract({
-                address: factoryAddress,
-                abi: factoryAbi,
-                functionName: "createAccountFor",
-                args: [
-                  body.deploySpec.accountOwner,
-                  body.deploySpec.pqRoot,
-                  body.deploySpec.guardian,
-                  BigInt(body.deploySpec.ecdsaDailyLimit || "0"),
-                  body.deploySpec.salt,
-                ],
-              });
-              await publicClient.waitForTransactionReceipt({
-                hash: deployTxHash,
-                pollingInterval: 500,
-              });
+          if (!isAlreadyDeployed) {
+            if (
+              !body.needsDeploy ||
+              !body.deploySpec ||
+              !isAddress(body.deploySpec.accountOwner) ||
+              !isAddress(body.deploySpec.guardian) ||
+              !HEX32_RE.test(body.deploySpec.pqRoot) ||
+              !HEX32_RE.test(body.deploySpec.salt)
+            ) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: "Missing or invalid deploySpec" }));
+              return;
+            }
+            const predicted = await publicClient.readContract({
+              address: factoryAddress,
+              abi: factoryAbi,
+              functionName: "predictAccountAddress",
+              args: [
+                body.deploySpec.accountOwner,
+                body.deploySpec.pqRoot,
+                body.deploySpec.guardian,
+                BigInt(body.deploySpec.ecdsaDailyLimit || "0"),
+                body.deploySpec.salt,
+              ],
+            });
+            if (predicted.toLowerCase() !== body.vaultAddress.toLowerCase()) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: "deploySpec does not match vaultAddress" }));
+              return;
+            }
+            const vaultBal = await publicClient.getBalance({ address: body.vaultAddress });
+            if (vaultBal === 0n) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: "Refusing to sponsor deploy for 0 QMS vault" }));
+              return;
+            }
+
+            deployTxHash = await walletClient.writeContract({
+              address: factoryAddress,
+              abi: factoryAbi,
+              functionName: "createAccountFor",
+              args: [
+                body.deploySpec.accountOwner,
+                body.deploySpec.pqRoot,
+                body.deploySpec.guardian,
+                BigInt(body.deploySpec.ecdsaDailyLimit || "0"),
+                body.deploySpec.salt,
+              ],
+            });
+            await publicClient.waitForTransactionReceipt({
+              hash: deployTxHash,
+              pollingInterval: 500,
+            });
+          } else {
+            const root = await publicClient
+              .readContract({
+                address: body.vaultAddress,
+                abi: accountAbi,
+                functionName: "pqRoot",
+              })
+              .catch(() => zeroHash);
+            if (!root || root === zeroHash) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: "Target is not a valid QUO PQ Vault" }));
+              return;
             }
           }
+
+          const execArgs = [
+            body.to,
+            BigInt(body.value || "0"),
+            callData,
+            BigInt(body.minCallGas || "50000"),
+            BigInt(body.keyIndex),
+            body.sig,
+            body.merkleProof,
+          ] as const;
+
+          await publicClient.simulateContract({
+            account: account.address,
+            address: body.vaultAddress,
+            abi: accountAbi,
+            functionName: "executeWithPQ",
+            args: execArgs,
+          });
 
           const txHash = await walletClient.writeContract({
             address: body.vaultAddress,
             abi: accountAbi,
             functionName: "executeWithPQ",
-            args: [
-              body.to,
-              BigInt(body.value || "0"),
-              body.data || "0x",
-              BigInt(body.minCallGas || "50000"),
-              BigInt(body.keyIndex),
-              body.sig,
-              body.merkleProof,
-            ],
+            args: execArgs,
             gas: 380_000n,
           });
 
-          // Return txHash immediately (~1s) instead of blocking 22s for QMS block mining
           res.statusCode = 200;
           res.end(JSON.stringify({ txHash, deployTxHash, pending: true }));
         } catch (err) {
-          res.statusCode = 500;
-          res.end(JSON.stringify({ error: (err as Error).message.slice(0, 200) }));
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: "Relay rejected: " + (err as Error).message.slice(0, 120) }));
         }
       });
     },

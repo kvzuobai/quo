@@ -32,25 +32,14 @@ interface ScanLogItem {
   };
 }
 
-/**
- * Automatically discovers all QUO Smart Accounts on QMS Testnet that currently have
- * `guardianAddress` set as their active on-chain Guardian — so the user never has to
- * remember their old vault address after reinstalling Windows.
- *
- * Uses QMSScan Blockscout v2 API on QuovFactory to list all deployed QUO vaults across
- * full chain history (bypassing QMS RPC's 100-block free-plan eth_getLogs limit), plus
- * a live 95-block RPC tail scan for brand-new transactions.
- */
-export async function scanProtectedVaultsForGuardian(
-  publicClient: PublicClient,
-  guardianAddress: Address
-): Promise<DiscoveredGuardianVault[]> {
-  const candidateSet = new Set<Address>();
+const ACCOUNT_DEPLOYED_TOPIC =
+  "0xf0acda094aefca0f382f1150baa03e8c050833d76fb46857830a24f2c5abcdcb";
 
-  // 1. Fetch all QUO vaults deployed through QuovFactory via QMSScan API (full history, <300ms)
+async function fetchFactoryDeployedVaultSet(): Promise<Set<string>> {
+  const deployed = new Set<string>();
   try {
     let nextQuery = "";
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < 10; page++) {
       const url = `${SCAN_URL}/api/v2/addresses/${FACTORY_ADDRESS}/logs${nextQuery}`;
       const res = await fetch(url);
       if (!res.ok) break;
@@ -59,16 +48,18 @@ export async function scanProtectedVaultsForGuardian(
         next_page_params?: Record<string, string | number> | null;
       };
       for (const item of data.items ?? []) {
+        const t0 = item.topics?.[0]?.toLowerCase();
+        if (t0 && t0 !== ACCOUNT_DEPLOYED_TOPIC) continue;
         const paramAddr = item.decoded?.parameters?.find((p) => p.name === "account")?.value;
         if (paramAddr && isAddress(paramAddr)) {
-          candidateSet.add(paramAddr as Address);
+          deployed.add(paramAddr.toLowerCase());
           continue;
         }
         const topic2 = item.topics?.[2];
         if (topic2 && topic2.length === 66) {
           const derived = `0x${topic2.slice(26)}`;
           if (isAddress(derived)) {
-            candidateSet.add(derived as Address);
+            deployed.add(derived.toLowerCase());
           }
         }
       }
@@ -80,10 +71,35 @@ export async function scanProtectedVaultsForGuardian(
       nextQuery = `?${qs.toString()}`;
     }
   } catch {
-    // Continue to RPC tail fallback
+    // Ignore network errors
+  }
+  return deployed;
+}
+
+/**
+ * H-5: Verifies that `vaultAddress` was genuinely deployed by QuovFactory.
+ */
+export async function isFactoryDeployedVault(vaultAddress: Address): Promise<boolean> {
+  const deployed = await fetchFactoryDeployedVaultSet();
+  return deployed.has(vaultAddress.toLowerCase());
+}
+
+/**
+ * Automatically discovers all QUO Smart Accounts on QMS Testnet that currently have
+ * `guardianAddress` set as their active on-chain Guardian — strictly verified against
+ * QuovFactory AccountDeployed logs (H-5) to prevent fake contract phishing.
+ */
+export async function scanProtectedVaultsForGuardian(
+  publicClient: PublicClient,
+  guardianAddress: Address
+): Promise<DiscoveredGuardianVault[]> {
+  const factoryVaults = await fetchFactoryDeployedVaultSet();
+  const candidateSet = new Set<Address>();
+  for (const lower of factoryVaults) {
+    candidateSet.add(lower as Address);
   }
 
-  // 2. Also scan the latest 95 blocks via RPC (within QMS RPC's 100-block free-plan limit)
+  // Also scan the latest 95 blocks via RPC for brand-new deployments, keeping only factory vaults
   try {
     const latestBlock = await publicClient.getBlockNumber();
     const fromBlock = latestBlock > 95n ? latestBlock - 95n : 0n;
@@ -94,7 +110,7 @@ export async function scanProtectedVaultsForGuardian(
       toBlock: latestBlock,
     });
     for (const log of logs) {
-      if (log.args.account) {
+      if (log.args.account && factoryVaults.has(log.args.account.toLowerCase())) {
         candidateSet.add(log.args.account);
       }
     }

@@ -96,6 +96,7 @@ import {
   formatCountdown,
   getInjectedEthereum,
   hasPendingRecovery,
+  isFactoryDeployedVault,
   migrateFromEoaPrivateKey,
   migrateFromInjectedWallet,
   scanProtectedVaultsForGuardian,
@@ -165,10 +166,6 @@ function normalizeHex32(raw: string): Hex | null {
   const match = /^(?:0x)?([0-9a-fA-F]{64})$/.exec(trimmed);
   if (!match) return null;
   return `0x${match[1].toLowerCase()}` as Hex;
-}
-
-function deriveDeterministicRelayerKey(pqSeed: Hex): Hex {
-  return keccak256(encodePacked(["string", "bytes32"], ["QUO_RELAYER_V1", pqSeed]));
 }
 
 function buildVaultAccount(index: number): QuoVaultAccount {
@@ -423,6 +420,12 @@ export function App() {
   const refInputRef = useRef<HTMLInputElement>(null);
   const authInputRef = useRef<HTMLInputElement>(null);
   const shakeTimerRef = useRef<number | null>(null);
+  // C-1: Synchronous signing mutex preventing concurrent WOTS double-signing
+  const signingLockRef = useRef<boolean>(false);
+  // H-6: Monotonic sequence guard preventing stale syncChainState() overwrites across vault switches
+  const syncSeqRef = useRef<number>(0);
+  const activeIdRef = useRef<string>("");
+  activeIdRef.current = activeId;
 
   const persistEncryptedState = useCallback(
     async (
@@ -440,10 +443,32 @@ export function App() {
         wallets: nextWallets,
       };
       const blob = await encryptVaultPayload(payload, session);
-      await saveEncryptedBlob(blob, chromeSyncEnabled);
+      const res = await saveEncryptedBlob(blob, chromeSyncEnabled);
       setEncBlob(blob);
+      // H-3: Surface Chrome Sync 8KB limit warning instead of failing silently
+      if (chromeSyncEnabled && chromeSyncSupported && res.syncError) {
+        setFeedback(res.syncError);
+      }
     },
-    [chromeSyncEnabled]
+    [chromeSyncEnabled, chromeSyncSupported]
+  );
+
+  // C-1 & C-3: Atomically burn WOTS keyIndex & await persistence BEFORE broadcasting any PQ signature
+  const reserveAndPersistPQKey = useCallback(
+    async (keyIndex: number): Promise<void> => {
+      const nextWallets = wallets.map((w) => {
+        if (w.id !== activeId) return w;
+        const used = w.usedKeys.includes(keyIndex) ? w.usedKeys : [...w.usedKeys, keyIndex];
+        return {
+          ...w,
+          usedKeys: used,
+          pqNonce: (BigInt(w.pqNonce) + 1n).toString(),
+        };
+      });
+      setWallets(nextWallets);
+      await persistEncryptedState(nextWallets, activeId, sessionConnected);
+    },
+    [wallets, activeId, sessionConnected, persistEncryptedState]
   );
 
   // Layer 1 Auto-Restore: On fresh Windows/Chrome install, pull encrypted vault from chrome.storage.sync
@@ -501,6 +526,8 @@ export function App() {
 
   const syncChainState = useCallback(async () => {
     if (!sessionConnected || !activeWallet || !relayerAccount) return;
+    const seq = ++syncSeqRef.current;
+    const targetWalletId = activeWallet.id;
     setSyncing(true);
     try {
       const [predicted, relayerBal, liveGas, relayHealth] = await Promise.all([
@@ -523,6 +550,9 @@ export function App() {
         checkRelayerHealth(),
       ]);
 
+      // H-6: Discard stale response if user switched vault or newer sync started
+      if (seq !== syncSeqRef.current || activeIdRef.current !== targetWalletId) return;
+
       setRelayerBalanceWei(relayerBal);
       setRelayerAvailable(relayHealth.available);
       if (liveGas !== null && liveGas >= 0n) {
@@ -540,6 +570,8 @@ export function App() {
           publicClient.getCode({ address: targetAddr }).catch(() => undefined),
           fetchOnChainActivity(targetAddr).catch(() => []),
         ]);
+        if (seq !== syncSeqRef.current || activeIdRef.current !== targetWalletId) return;
+
         setVaultBalanceWei(vBal);
         if (chainActivity.length > 0) {
           setActivity((prev) => {
@@ -626,6 +658,8 @@ export function App() {
               .catch(() => null),
           ]);
 
+          if (seq !== syncSeqRef.current || activeIdRef.current !== targetWalletId) return;
+
           setOnChainGuardian(
             liveGuardian && liveGuardian !== zeroAddress ? liveGuardian : null
           );
@@ -636,11 +670,23 @@ export function App() {
           if (onChainSpent !== null) {
             setSpentToday(Number(formatEther(onChainSpent)));
           }
+          // C-2: Monotonic merge — NEVER roll back locally-burned usedKeys or pqNonce while tx is confirming!
           updateActiveWallet((prev) => {
-            const nextGen = onChainGen !== null ? Number(onChainGen) : prev.keyGen;
-            const nextNonce = onChainNonce !== null ? onChainNonce.toString() : prev.pqNonce;
+            const chainGenNum = onChainGen !== null ? Number(onChainGen) : prev.keyGen;
+            const nextGen = Math.max(prev.keyGen, chainGenNum);
+            const chainNonceBig = onChainNonce !== null ? onChainNonce : 0n;
+            const prevNonceBig = BigInt(prev.pqNonce || "0");
+            const nextNonce = (
+              chainNonceBig > prevNonceBig ? chainNonceBig : prevNonceBig
+            ).toString();
+
+            const chainUsed =
+              onChainBitmap !== null ? bitmapToUsedKeys(Number(onChainBitmap)) : [];
             const nextUsed =
-              onChainBitmap !== null ? bitmapToUsedKeys(Number(onChainBitmap)) : prev.usedKeys;
+              chainGenNum > prev.keyGen
+                ? chainUsed
+                : Array.from(new Set([...prev.usedKeys, ...chainUsed])).sort((a, b) => a - b);
+
             const nextLimit = onChainLimit !== null ? formatEther(onChainLimit) : prev.ecdsaLimit;
             const nextGuardian =
               liveGuardian && liveGuardian !== zeroAddress ? liveGuardian : prev.guardian;
@@ -674,19 +720,22 @@ export function App() {
         }
       }
     } finally {
-      setSyncing(false);
+      if (seq === syncSeqRef.current) {
+        setSyncing(false);
+      }
     }
   }, [sessionConnected, activeWallet, relayerAccount, updateActiveWallet]);
 
   useEffect(() => {
-    if (authView === "unlocked" && activeWallet) {
+    if (authView === "unlocked" && activeId) {
       void syncChainState();
     }
-  }, [authView, activeId, sessionConnected, syncChainState, activeWallet]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authView, activeId, sessionConnected]);
 
   // Auto-refresh balance every 15s and on tab focus (no manual Refresh click needed)
   useEffect(() => {
-    if (authView !== "unlocked" || !sessionConnected || !activeWallet) return;
+    if (authView !== "unlocked" || !sessionConnected || !activeId) return;
     const onFocus = () => {
       if (document.visibilityState === "visible") {
         void syncChainState();
@@ -704,7 +753,8 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [authView, sessionConnected, activeWallet, syncChainState]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authView, sessionConnected, activeId]);
 
   useEffect(() => {
     if (editingRefPrice) {
@@ -764,15 +814,15 @@ export function App() {
         setRestoreFileName(file.name);
         setAuthError(null);
       } else {
-        await saveEncryptedBlob(parsed, chromeSyncEnabled);
-        setEncBlob(parsed);
+        // H-3: NEVER overwrite localStorage/Chrome Sync before decrypting with password!
+        setRestoreFileBlob(parsed);
+        setRestoreFileName(file.name);
         setPasswordInput("");
         setAuthError(null);
         setFeedback(null);
-        sessionCryptoRef.current = null;
-        setWallets([]);
-        setActiveId("");
-        setAuthView("locked");
+        setDrawerOpen(false);
+        setSetupMode("restore");
+        setAuthView("setup");
       }
     } catch {
       if (target === "setup") {
@@ -850,7 +900,7 @@ export function App() {
       setAuthError(null);
       const salt = crypto.getRandomValues(new Uint8Array(16));
       const key = await deriveVaultAesKey(passwordInput, salt, PBKDF2_ITERATIONS);
-      const session: SessionCrypto = { key, salt };
+      const session: SessionCrypto = { key, salt, iterations: PBKDF2_ITERATIONS };
       const first = buildVaultAccount(1);
 
       sessionCryptoRef.current = session;
@@ -915,9 +965,23 @@ export function App() {
     }
   }
 
+  function wipeSensitiveToolState() {
+    setRescueGuardianKey("");
+    setShowRescueKey(false);
+    setMigrateEoaKey("");
+    setShowMigrateKey(false);
+    setRescueNewRoot("");
+    setDiscoveredVaults([]);
+    setOnChainPqRoot(null);
+    setOnChainGuardian(null);
+    setPendingRecoveryRoot(null);
+    setRecoveryExecuteAfter(0n);
+  }
+
   function handleResetForNewVault() {
     clearAllStoredVaults();
     sessionCryptoRef.current = null;
+    wipeSensitiveToolState();
     setEncBlob(null);
     setWallets([]);
     setActiveId("");
@@ -933,6 +997,7 @@ export function App() {
 
   function handleLockVault() {
     sessionCryptoRef.current = null;
+    wipeSensitiveToolState();
     setWallets([]);
     setActiveId("");
     setVaultAddress(null);
@@ -1022,6 +1087,8 @@ export function App() {
       return;
     }
     const target = wallets.find((w) => w.id === id);
+    syncSeqRef.current += 1;
+    wipeSensitiveToolState();
     setActiveId(id);
     setVaultAddress(target?.cachedAddress ?? null);
     setIsDeployed(false);
@@ -1401,6 +1468,7 @@ export function App() {
 
   async function handleSend(forceSimulate = false) {
     if (!activeWallet || !keyset || !relayerAccount) return;
+    if (signingLockRef.current) return;
 
     if (recipientError || (!forceSimulate && amountError)) {
       setSubmitAttempted(true);
@@ -1424,6 +1492,7 @@ export function App() {
     }
 
     const doLiveBroadcast = !forceSimulate && canBroadcastLive;
+    signingLockRef.current = true;
 
     try {
       setBusy(true);
@@ -1463,6 +1532,9 @@ export function App() {
         let txHash: Hex | undefined;
         let isConfirmingAsync = false;
         if (doLiveBroadcast && vaultAddress) {
+          // C-1: Burn & persist keyIndex BEFORE broadcasting signature to network
+          await reserveAndPersistPQKey(bundle.keyIndex);
+
           if (relayerBalanceWei > 0n) {
             const wc = createWalletClient({
               account: relayerAccount,
@@ -1503,7 +1575,7 @@ export function App() {
             });
             isConfirmingAsync = true;
           } else {
-            // Gasless Sponsored Relay: returns txHash immediately (~1s) once accepted by QMS node
+            // Gasless Sponsored Relay: returns txHash immediately (~1s) once simulated & accepted
             setSigningPhase(isDeployed ? "broadcast" : "deploy");
             const relayed = await relayExecuteWithPQ({
               vaultAddress,
@@ -1529,23 +1601,8 @@ export function App() {
             if (!isDeployed) setIsDeployed(true);
             isConfirmingAsync = true;
           }
-
-          // Optimistically burn key & increment nonce so UI responds in ~1s instead of blocking 22s
-          updateActiveWallet((prev) => ({
-            ...prev,
-            usedKeys: prev.usedKeys.includes(bundle.keyIndex)
-              ? prev.usedKeys
-              : [...prev.usedKeys, bundle.keyIndex],
-            pqNonce: (BigInt(prev.pqNonce) + 1n).toString(),
-          }));
         } else {
-          updateActiveWallet((prev) => ({
-            ...prev,
-            usedKeys: prev.usedKeys.includes(bundle.keyIndex)
-              ? prev.usedKeys
-              : [...prev.usedKeys, bundle.keyIndex],
-            pqNonce: (BigInt(prev.pqNonce) + 1n).toString(),
-          }));
+          // Simulation stays strictly local without permanently burning live wallet keys
           if (walletMode === "sim") {
             setSimBalanceQms((b) => Math.max(0, b - safeAmount - estGasFeeQmsNum));
           }
@@ -1588,12 +1645,16 @@ export function App() {
           },
         });
 
-        // Confirm in background (QMS block time ~20s) without freezing the UI
+        // Confirm in background & verify receipt.status === "success" (H-1)
         if (isConfirmingAsync && txHash) {
           const pendingHash = txHash;
           void publicClient
             .waitForTransactionReceipt({ hash: pendingHash, pollingInterval: 2000 })
-            .then(() => {
+            .then((receipt) => {
+              const ok = receipt.status === "success";
+              if (!ok) {
+                setFeedback("Transaction reverted on-chain. Check QMSScan for details.");
+              }
               setActivity((prev) =>
                 prev.map((a) => (a.id === entryId ? { ...a, confirming: false } : a))
               );
@@ -1656,6 +1717,7 @@ export function App() {
     } catch (err) {
       setFeedback((err as Error).message.slice(0, 140));
     } finally {
+      signingLockRef.current = false;
       setSigningPhase(null);
       setBusy(false);
     }
@@ -1663,107 +1725,125 @@ export function App() {
 
   async function handleRotateKeys() {
     if (!activeWallet || !keyset || !relayerAccount) return;
+    if (signingLockRef.current) return;
     if (isKeyRevoked) {
       setFeedback("This old key is already revoked on-chain and cannot rotate.");
       return;
     }
+    // C-6: NEVER mutate real pqSeed in Preview (sim) mode!
+    if (walletMode !== "live") {
+      setFeedback("Preview mode: switch to Live (QMS 19480) to rotate seals on-chain.");
+      return;
+    }
+
+    signingLockRef.current = true;
     try {
       setBusy(true);
       setFeedback(null);
       const nextSeed = generateRandomSeed();
       const nextSet = deriveXMSSKeyset(nextSeed);
 
-      if (walletMode === "live") {
-        if (!sessionConnected || !vaultAddress) {
-          throw new Error("Connect to QMS Testnet first to rotate seals on-chain.");
-        }
-        if (!hasGasSponsor) {
-          throw new Error(
-            "Cannot rotate on-chain: Gas Payer has 0 QMS and Gasless Relayer is offline."
-          );
-        }
-        if (nextAvailableKey < 0) {
-          throw new Error("All 16 seals used. Use Guardian recovery.");
-        }
+      if (!sessionConnected || !vaultAddress) {
+        throw new Error("Connect to QMS Testnet first to rotate seals on-chain.");
+      }
+      if (!hasGasSponsor) {
+        throw new Error(
+          "Cannot rotate on-chain: Gas Payer has 0 QMS and Gasless Relayer is offline."
+        );
+      }
+      if (nextAvailableKey < 0) {
+        throw new Error("All 16 seals used. Use Guardian recovery.");
+      }
 
-        const rotateCalldata = encodeFunctionData({
-          abi: ACCOUNT_ABI,
-          functionName: "rotatePQRoot",
-          args: [nextSet.root],
-        });
-        const digest = computePQDigest({
-          chainId: 19480n,
-          account: vaultAddress,
-          keyGeneration: activeWallet.keyGen,
-          keyIndex: nextAvailableKey,
-          pqNonce,
-          to: vaultAddress,
-          value: 0n,
-          minCallGas: 100_000n,
-          data: rotateCalldata,
-        });
-        const bundle = signWithXMSS(keyset, nextAvailableKey, digest);
+      const rotateCalldata = encodeFunctionData({
+        abi: ACCOUNT_ABI,
+        functionName: "rotatePQRoot",
+        args: [nextSet.root],
+      });
+      const digest = computePQDigest({
+        chainId: 19480n,
+        account: vaultAddress,
+        keyGeneration: activeWallet.keyGen,
+        keyIndex: nextAvailableKey,
+        pqNonce,
+        to: vaultAddress,
+        value: 0n,
+        minCallGas: 100_000n,
+        data: rotateCalldata,
+      });
+      const bundle = signWithXMSS(keyset, nextAvailableKey, digest);
 
-        if (relayerBalanceWei > 0n) {
-          const wc = createWalletClient({
-            account: relayerAccount,
-            chain: qmsTestnet,
-            transport: http(),
-          });
-          if (!isDeployed) {
-            const deployHash = await wc.writeContract({
-              address: FACTORY_ADDRESS,
-              abi: FACTORY_ABI,
-              functionName: "createAccount",
-              args: [activeWallet.deployRoot, zeroAddress, 0n, activeWallet.deploySalt],
-            });
-            await publicClient.waitForTransactionReceipt({
-              hash: deployHash,
-              pollingInterval: 500,
-            });
-            setIsDeployed(true);
-          }
-          const hash = await wc.writeContract({
-            address: vaultAddress,
-            abi: ACCOUNT_ABI,
-            functionName: "executeWithPQ",
-            args: [
-              vaultAddress,
-              0n,
-              rotateCalldata,
-              100_000n,
-              BigInt(bundle.keyIndex),
-              bundle.sig,
-              bundle.merkleProof,
-            ],
+      // C-1: Burn & persist keyIndex BEFORE broadcasting signature
+      await reserveAndPersistPQKey(bundle.keyIndex);
+
+      let rotateTxHash: Hex;
+      if (relayerBalanceWei > 0n) {
+        const wc = createWalletClient({
+          account: relayerAccount,
+          chain: qmsTestnet,
+          transport: http(),
+        });
+        if (!isDeployed) {
+          const deployHash = await wc.writeContract({
+            address: FACTORY_ADDRESS,
+            abi: FACTORY_ABI,
+            functionName: "createAccount",
+            args: [activeWallet.deployRoot, zeroAddress, 0n, activeWallet.deploySalt],
           });
           await publicClient.waitForTransactionReceipt({
-            hash,
-            pollingInterval: 500,
+            hash: deployHash,
+            pollingInterval: 1000,
           });
-        } else {
-          await relayExecuteWithPQ({
-            vaultAddress,
-            needsDeploy: !isDeployed,
-            deploySpec: !isDeployed
-              ? {
-                  accountOwner: relayerAccount.address,
-                  pqRoot: activeWallet.deployRoot,
-                  guardian: zeroAddress,
-                  ecdsaDailyLimit: "0",
-                  salt: activeWallet.deploySalt,
-                }
-              : undefined,
-            to: vaultAddress,
-            value: "0",
-            data: rotateCalldata,
-            minCallGas: "100000",
-            keyIndex: bundle.keyIndex,
-            sig: bundle.sig,
-            merkleProof: bundle.merkleProof,
-          });
-          if (!isDeployed) setIsDeployed(true);
+          setIsDeployed(true);
         }
+        rotateTxHash = await wc.writeContract({
+          address: vaultAddress,
+          abi: ACCOUNT_ABI,
+          functionName: "executeWithPQ",
+          args: [
+            vaultAddress,
+            0n,
+            rotateCalldata,
+            100_000n,
+            BigInt(bundle.keyIndex),
+            bundle.sig,
+            bundle.merkleProof,
+          ],
+          gas: 380_000n,
+        });
+      } else {
+        const relayed = await relayExecuteWithPQ({
+          vaultAddress,
+          needsDeploy: !isDeployed,
+          deploySpec: !isDeployed
+            ? {
+                accountOwner: relayerAccount.address,
+                pqRoot: activeWallet.deployRoot,
+                guardian: zeroAddress,
+                ecdsaDailyLimit: "0",
+                salt: activeWallet.deploySalt,
+              }
+            : undefined,
+          to: vaultAddress,
+          value: "0",
+          data: rotateCalldata,
+          minCallGas: "100000",
+          keyIndex: bundle.keyIndex,
+          sig: bundle.sig,
+          merkleProof: bundle.merkleProof,
+        });
+        rotateTxHash = relayed.txHash;
+        if (!isDeployed) setIsDeployed(true);
+      }
+
+      // H-1: Wait for confirmed receipt AND verify receipt.status === "success" before replacing pqSeed!
+      setFeedback("Confirming rotation on QMS Testnet (~20s)...");
+      const receipt = await publicClient.waitForTransactionReceipt({
+        hash: rotateTxHash,
+        pollingInterval: 1500,
+      });
+      if (receipt.status !== "success") {
+        throw new Error("On-chain rotation reverted — keeping existing seed safely.");
       }
 
       const nextWallets = wallets.map((w) =>
@@ -1802,14 +1882,11 @@ export function App() {
         setBackupDownloaded(false);
       }
 
-      setFeedback(
-        walletMode === "live"
-          ? "Rotated ON-CHAIN! Old key is dead & fresh .quo backup auto-downloaded."
-          : "16 fresh seals ready (Preview mode)."
-      );
+      setFeedback("Rotated ON-CHAIN! Old key is dead & fresh .quo backup auto-downloaded.");
     } catch (err) {
       setFeedback((err as Error).message.slice(0, 150));
     } finally {
+      signingLockRef.current = false;
       setBusy(false);
     }
   }
@@ -1892,6 +1969,8 @@ export function App() {
       return;
     }
 
+    if (signingLockRef.current) return;
+    signingLockRef.current = true;
     try {
       setBusy(true);
       setFeedback(null);
@@ -1913,6 +1992,10 @@ export function App() {
       });
       const bundle = signWithXMSS(keyset, nextAvailableKey, digest);
 
+      // C-1: Burn & persist keyIndex BEFORE broadcasting signature
+      await reserveAndPersistPQKey(bundle.keyIndex);
+
+      let guardianTxHash: Hex;
       if (relayerBalanceWei > 0n) {
         const wc = createWalletClient({
           account: relayerAccount,
@@ -1927,11 +2010,11 @@ export function App() {
             functionName: "createAccount",
             args: [activeWallet.deployRoot, zeroAddress, 0n, activeWallet.deploySalt],
           });
-          await publicClient.waitForTransactionReceipt({ hash: deployHash });
+          await publicClient.waitForTransactionReceipt({ hash: deployHash, pollingInterval: 1000 });
           setIsDeployed(true);
         }
 
-        const hash = await wc.writeContract({
+        guardianTxHash = await wc.writeContract({
           address: vaultAddress,
           abi: ACCOUNT_ABI,
           functionName: "executeWithPQ",
@@ -1944,10 +2027,10 @@ export function App() {
             bundle.sig,
             bundle.merkleProof,
           ],
+          gas: 380_000n,
         });
-        await publicClient.waitForTransactionReceipt({ hash });
       } else {
-        await relayExecuteWithPQ({
+        const relayed = await relayExecuteWithPQ({
           vaultAddress,
           needsDeploy: !isDeployed,
           deploySpec: !isDeployed
@@ -1967,27 +2050,42 @@ export function App() {
           sig: bundle.sig,
           merkleProof: bundle.merkleProof,
         });
+        guardianTxHash = relayed.txHash;
         if (!isDeployed) setIsDeployed(true);
       }
-      await syncChainState();
-      setFeedback(
-        targetGuardian === zeroAddress
-          ? "Guardian removed on-chain."
-          : `Guardian ${shortAddr(targetGuardian)} anchored on-chain (48h timelock).`
-      );
+
+      setFeedback("Guardian update broadcasted — confirming on QMS (~20s)...");
+      void publicClient
+        .waitForTransactionReceipt({ hash: guardianTxHash, pollingInterval: 2000 })
+        .then((receipt) => {
+          if (receipt.status === "success") {
+            setFeedback(
+              targetGuardian === zeroAddress
+                ? "Guardian removed on-chain."
+                : `Guardian ${shortAddr(targetGuardian)} confirmed on-chain (48h timelock).`
+            );
+          } else {
+            setFeedback("Guardian update reverted on-chain.");
+          }
+          void syncChainState();
+        })
+        .catch(() => void syncChainState());
     } catch (err) {
       setFeedback((err as Error).message.slice(0, 140));
     } finally {
+      signingLockRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleCancelPendingRecovery() {
     if (!activeWallet || !keyset || !relayerAccount || !vaultAddress) return;
+    if (signingLockRef.current) return;
     if (nextAvailableKey < 0 || remainingKeys <= 1) {
       setFeedback("Rotate seals first or check remaining keys.");
       return;
     }
+    signingLockRef.current = true;
     try {
       setBusy(true);
       setFeedback(null);
@@ -2007,6 +2105,10 @@ export function App() {
         data: calldata,
       });
       const bundle = signWithXMSS(keyset, nextAvailableKey, digest);
+
+      // C-1: Burn & persist keyIndex BEFORE broadcasting signature
+      await reserveAndPersistPQKey(bundle.keyIndex);
+
       if (relayerBalanceWei > 0n) {
         const wc = createWalletClient({
           account: relayerAccount,
@@ -2028,7 +2130,7 @@ export function App() {
           ],
           gas: 380_000n,
         });
-        await publicClient.waitForTransactionReceipt({ hash, pollingInterval: 1000 });
+        await publicClient.waitForTransactionReceipt({ hash, pollingInterval: 1500 });
       } else if (relayerAvailable) {
         const { txHash } = await relayExecuteWithPQ({
           vaultAddress,
@@ -2057,6 +2159,7 @@ export function App() {
     } catch (err) {
       setFeedback((err as Error).message.slice(0, 140));
     } finally {
+      signingLockRef.current = false;
       setBusy(false);
     }
   }
@@ -2172,22 +2275,33 @@ export function App() {
       setFeedback("Enter the rescued old QUO Vault 0x address to attach.");
       return;
     }
-    if (!keyset) return;
+    if (!keyset || !activeWallet) return;
+
+    // C-3: Never reuse a pqSeed that has already signed on another vault (prevents WOTS double-sign)
+    if (activeWallet.usedKeys.length > 0) {
+      setFeedback(
+        "Create a fresh unused Vault (+ Add Wallet) before attaching a rescued vault to prevent key reuse."
+      );
+      return;
+    }
 
     try {
       setBusy(true);
       setFeedback(null);
-      const liveRoot = await publicClient
-        .readContract({
-          address: target as Address,
-          abi: ACCOUNT_ABI,
-          functionName: "pqRoot",
-        })
-        .catch(() => null);
+      const [liveRoot, fromFactory] = await Promise.all([
+        publicClient
+          .readContract({
+            address: target as Address,
+            abi: ACCOUNT_ABI,
+            functionName: "pqRoot",
+          })
+          .catch(() => null),
+        isFactoryDeployedVault(target as Address),
+      ]);
 
-      if (!liveRoot || liveRoot === zeroHash) {
+      if (!fromFactory || !liveRoot || liveRoot === zeroHash) {
         setFeedback(
-          "This address is NOT a deployed QUO Vault (do not enter your Guardian address here)."
+          "This address is NOT a verified QuovFactory QUO Vault (cannot attach untrusted contract)."
         );
         return;
       }
@@ -2202,9 +2316,10 @@ export function App() {
         ...prev,
         customVaultAddress: target as Address,
         cachedAddress: target as Address,
-        usedKeys: [],
       }));
       setVaultAddress(target as Address);
+      setRescueGuardianKey("");
+      setShowRescueKey(false);
       setTab("home");
       setFeedback(`Verified & attached rescued vault ${shortAddr(target)} to this browser.`);
     } finally {
@@ -2314,6 +2429,9 @@ export function App() {
           sendWei
         );
         setLastMigrateTx(txHash);
+        // H-4: Immediately wipe raw EOA private key from React state after migration
+        setMigrateEoaKey("");
+        setShowMigrateKey(false);
         const afterBal = await publicClient.getBalance({ address: addr }).catch(() => 0n);
         setMigrateEoaBalWei(afterBal);
         await syncChainState();
@@ -4123,6 +4241,7 @@ export function App() {
                           onClick={() => void handleExecuteMigration()}
                           disabled={
                             busy ||
+                            isKeyRevoked ||
                             !vaultAddress ||
                             (migrateSource === "browser"
                               ? !injectedAddr || injectedBalWei === 0n
