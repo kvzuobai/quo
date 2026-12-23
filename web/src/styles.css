@@ -2515,30 +2515,30 @@ body {
   --periwinkle: #7692ff;
   --ice: #abd2fa;
 
-  --bg: #091540;
-  --surface: rgba(9, 21, 64, 0.58);
-  --surface-2: rgba(171, 210, 250, 0.065);
-  --surface-hover: rgba(171, 210, 250, 0.115);
-  --border: rgba(171, 210, 250, 0.16);
-  --border-strong: rgba(171, 210, 250, 0.3);
-  --text: #f4f8ff;
-  --muted: #abd2fa;
-  --muted-2: rgba(171, 210, 250, 0.58);
-  /* Map primary accent token cleanly to palette Cobalt/Periwinkle */
+  --bg: #071033;
+  --surface: rgba(7, 16, 51, 0.78);
+  --surface-2: rgba(9, 21, 64, 0.68);
+  --surface-hover: rgba(27, 44, 193, 0.28);
+  --border: rgba(171, 210, 250, 0.18);
+  --border-strong: rgba(171, 210, 250, 0.34);
+  --text: #ffffff;
+  --muted: #c8dff8;
+  --muted-2: rgba(200, 223, 248, 0.72);
+  /* Primary accent stays Cobalt/Periwinkle; links use high-contrast Ice Sky (#ABD2FA = 11.4:1) */
   --red: #7692ff;
-  --red-hover: #90a7ff;
-  --red-dim: rgba(27, 44, 193, 0.32);
-  --red-border: rgba(118, 146, 255, 0.55);
-  --danger: #ff5c72;
+  --red-hover: #abd2fa;
+  --red-dim: rgba(27, 44, 193, 0.38);
+  --red-border: rgba(171, 210, 250, 0.48);
+  --danger: #ff6b7d;
   --ease-spring: cubic-bezier(0.32, 1.24, 0.6, 1);
   --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
-  --glass-blur: blur(22px) saturate(165%);
+  --glass-blur: blur(22px) saturate(155%);
   --glass-rim:
-    inset 0 1px 0 rgba(171, 210, 250, 0.28),
+    inset 0 1px 0 rgba(171, 210, 250, 0.24),
     inset 0 -1px 0 rgba(118, 146, 255, 0.08);
 
   accent-color: var(--periwinkle);
-  scrollbar-color: rgba(118, 146, 255, 0.4) #091540;
+  scrollbar-color: rgba(118, 146, 255, 0.45) #071033;
 }
 
 * {
@@ -2565,14 +2565,14 @@ body {
 
 .wallet-surface {
   background: linear-gradient(
-    162deg,
-    rgba(13, 27, 82, 0.84) 0%,
-    rgba(9, 21, 64, 0.9) 56%,
-    rgba(11, 24, 76, 0.88) 100%
+    165deg,
+    rgba(8, 18, 56, 0.91) 0%,
+    rgba(6, 13, 42, 0.95) 56%,
+    rgba(8, 17, 54, 0.93) 100%
   );
-  backdrop-filter: blur(28px) saturate(170%);
-  -webkit-backdrop-filter: blur(28px) saturate(170%);
-  border-top: 1px solid rgba(171, 210, 250, 0.3);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border-top: 1px solid rgba(171, 210, 250, 0.28);
   box-shadow: var(--glass-rim);
   border-radius: 0;
 }
@@ -2609,8 +2609,8 @@ body {
 .liquid-orb {
   position: absolute;
   border-radius: 999px;
-  filter: blur(58px);
-  opacity: 0.45;
+  filter: blur(62px);
+  opacity: 0.28;
   will-change: transform;
 }
 
@@ -2777,15 +2777,38 @@ body {
   border-radius: 16px;
   background: linear-gradient(
     155deg,
-    rgba(171, 210, 250, 0.1) 0%,
-    rgba(27, 44, 193, 0.08) 100%
+    rgba(14, 28, 82, 0.72) 0%,
+    rgba(7, 16, 50, 0.82) 100%
   );
-  backdrop-filter: blur(16px) saturate(155%);
-  -webkit-backdrop-filter: blur(16px) saturate(155%);
-  border: 1px solid rgba(171, 210, 250, 0.18);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid rgba(171, 210, 250, 0.2);
   box-shadow:
-    0 8px 24px rgba(5, 11, 38, 0.3),
+    0 10px 26px rgba(3, 8, 28, 0.4),
     var(--glass-rim);
+}
+
+.proof-link,
+.nudge-link {
+  color: var(--ice);
+}
+
+.proof-link:hover,
+.nudge-link:hover {
+  color: #ffffff;
+}
+
+.balance-main,
+.auth-brand {
+  text-shadow: 0 2px 14px rgba(4, 9, 32, 0.55);
+}
+
+.tab {
+  color: rgba(200, 223, 248, 0.78);
+}
+
+.tab.active {
+  color: #ffffff;
 }
 
 .account-drawer {
@@ -3087,4 +3110,221 @@ body {
 .affect-tracker-track,
 .safety-bar {
   border-radius: 999px;
+}
+
+/* ==========================================================================
+   FLAGSHIP MOTION SYSTEM: NATIVE SPRING DETAILS, DIRECTIONAL BLUR-SLIDE,
+   CURSOR SPECULAR GLASS LIGHT & FLOATING LIQUID TOAST (60FPS GPU)
+   ========================================================================== */
+:root {
+  interpolate-size: allow-keywords;
+}
+
+/* 1. Cursor-Tracking Specular Refraction Light inside Liquid Glass */
+.liquid-cursor-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  border-radius: inherit;
+  opacity: 0;
+  background: radial-gradient(
+    260px circle at var(--mx, 50%) var(--my, 30%),
+    rgba(171, 210, 250, 0.14) 0%,
+    rgba(118, 146, 255, 0.06) 38%,
+    transparent 72%
+  );
+  transition: opacity 0.35s ease;
+}
+
+.wallet-surface:hover .liquid-cursor-glow {
+  opacity: 1;
+}
+
+/* 2. Native Smooth Height Animation for <details> Accordions & Activity Cards */
+@media (prefers-reduced-motion: no-preference) {
+  .vault-accordion::details-content,
+  .tx-card::details-content,
+  .proof-details::details-content {
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+      block-size 0.36s var(--ease-fluid),
+      opacity 0.26s ease,
+      content-visibility 0.36s allow-discrete;
+  }
+
+  .vault-accordion[open]::details-content,
+  .tx-card[open]::details-content,
+  .proof-details[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+}
+
+.vault-accordion summary svg:last-child {
+  transition: transform 0.28s var(--ease-spring);
+}
+
+.vault-accordion[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+
+/* 3. Smooth Spring Collapsible Grid Drawers (Account Switcher & Receive) */
+.spring-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px) scale(0.985);
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.34s var(--ease-fluid),
+    opacity 0.24s ease,
+    transform 0.34s var(--ease-spring);
+}
+
+.spring-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.spring-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 4. Directional Blur-Slide Tab Transitions (Home <-> Send <-> Vault) */
+@media (prefers-reduced-motion: no-preference) {
+  .tab-panel.slide-right {
+    animation: tabBlurSlideRight 0.34s var(--ease-fluid) both;
+  }
+
+  .tab-panel.slide-left {
+    animation: tabBlurSlideLeft 0.34s var(--ease-fluid) both;
+  }
+
+  .choreo-1 {
+    animation: choreoFocusIn 0.38s var(--ease-fluid) 0ms both;
+  }
+  .choreo-2 {
+    animation: choreoFocusIn 0.4s var(--ease-fluid) 55ms both;
+  }
+  .choreo-3 {
+    animation: choreoFocusIn 0.42s var(--ease-fluid) 110ms both;
+  }
+}
+
+@keyframes tabBlurSlideRight {
+  from {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translate3d(18px, 0, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes tabBlurSlideLeft {
+  from {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translate3d(-18px, 0, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes choreoFocusIn {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* 5. Interactive Card Hover Lift & Specular Rim Response */
+@media (prefers-reduced-motion: no-preference) {
+  .layer-card,
+  .safety-strip,
+  .tx-card,
+  .vault-accordion {
+    transition:
+      transform 0.24s var(--ease-spring),
+      border-color 0.2s ease,
+      box-shadow 0.24s ease,
+      background-color 0.2s ease;
+  }
+
+  .safety-strip:hover,
+  .tx-card:not([open]):hover {
+    transform: translateY(-1px);
+    border-color: rgba(171, 210, 250, 0.34);
+    box-shadow:
+      0 12px 28px rgba(5, 11, 38, 0.38),
+      inset 0 1px 0 rgba(171, 210, 250, 0.36);
+  }
+}
+
+/* 6. Floating Liquid Glass Toast Pill (Top Overlay) */
+.liquid-toast {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  max-width: calc(100% - 32px);
+  padding: 9px 14px;
+  border-radius: 999px;
+  background: linear-gradient(
+    145deg,
+    rgba(27, 44, 193, 0.88) 0%,
+    rgba(9, 21, 64, 0.94) 100%
+  );
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(171, 210, 250, 0.42);
+  box-shadow:
+    0 12px 32px rgba(4, 9, 32, 0.6),
+    inset 0 1px 0 rgba(171, 210, 250, 0.45);
+  color: #f4f8ff;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.35;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .liquid-toast {
+    animation: toastSpringDrop 0.36s var(--ease-spring) both;
+  }
+}
+
+@keyframes toastSpringDrop {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(-50%, -12px, 0) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
 }

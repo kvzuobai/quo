@@ -357,6 +357,22 @@ export function App() {
   const [receiveOpen, setReceiveOpen] = useState<boolean>(false);
   const [walletMode, setWalletMode] = useState<WalletMode>("live");
   const [tab, setTab] = useState<Tab>("home");
+  const [tabDir, setTabDir] = useState<"left" | "right">("right");
+  const surfaceRef = useRef<HTMLElement>(null);
+
+  function switchTab(next: Tab) {
+    if (next === tab) return;
+    setTabDir(TAB_ORDER.indexOf(next) > TAB_ORDER.indexOf(tab) ? "right" : "left");
+    setTab(next);
+  }
+
+  function handleSurfacePointerMove(e: React.PointerEvent<HTMLElement>) {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    el.style.setProperty("--mx", `${Math.round(e.clientX - rect.left)}px`);
+    el.style.setProperty("--my", `${Math.round(e.clientY - rect.top)}px`);
+  }
 
   // Live chain state from QMS Testnet (19480)
   const [vaultAddress, setVaultAddress] = useState<Address | null>(null);
@@ -2288,6 +2304,12 @@ export function App() {
     [recoveryExecuteAfter]
   );
 
+  useEffect(() => {
+    if (!feedback) return;
+    const t = window.setTimeout(() => setFeedback(null), 4500);
+    return () => window.clearTimeout(t);
+  }, [feedback]);
+
   const signingScale =
     signingPhase === "wots"
       ? 0.55
@@ -2305,12 +2327,17 @@ export function App() {
           : "Broadcasting transaction";
 
   return (
-    <main className="wallet-surface">
+    <main
+      ref={surfaceRef}
+      className="wallet-surface"
+      onPointerMove={handleSurfacePointerMove}
+    >
       <div className="liquid-backdrop" aria-hidden="true">
         <span className="liquid-orb orb-crimson" />
         <span className="liquid-orb orb-indigo" />
         <span className="liquid-orb orb-rose" />
       </div>
+      <div className="liquid-cursor-glow" aria-hidden="true" />
       <div className="grain-overlay" aria-hidden="true" />
 
       <div className="wallet-fg">
@@ -2663,7 +2690,8 @@ export function App() {
               </button>
             </header>
 
-            {drawerOpen && (
+            <div className={`spring-collapse ${drawerOpen ? "open" : ""}`} aria-hidden={!drawerOpen}>
+              <div className="spring-collapse-inner">
               <div className="account-drawer">
                 <div className="drawer-list">
                   {wallets.map((w) => {
@@ -2771,7 +2799,8 @@ export function App() {
                   </a>
                 </div>
               </div>
-            )}
+              </div>
+            </div>
 
             <nav
               className="tabs"
@@ -2782,21 +2811,21 @@ export function App() {
               <button
                 type="button"
                 className={`tab ${tab === "home" ? "active" : ""}`}
-                onClick={() => setTab("home")}
+                onClick={() => switchTab("home")}
               >
                 Home
               </button>
               <button
                 type="button"
                 className={`tab ${tab === "send" ? "active" : ""}`}
-                onClick={() => setTab("send")}
+                onClick={() => switchTab("send")}
               >
                 Send
               </button>
               <button
                 type="button"
                 className={`tab ${tab === "vault" ? "active" : ""}`}
-                onClick={() => setTab("vault")}
+                onClick={() => switchTab("vault")}
               >
                 Vault
               </button>
@@ -2804,7 +2833,7 @@ export function App() {
 
             <div className="tab-stage">
               {tab === "home" && (
-                <div key="home" className="tab-panel">
+                <div key="home" className={`tab-panel slide-${tabDir}`}>
                   {isKeyRevoked && (
                     <div className="recovery-alert" role="alert">
                       <div className="recovery-alert-head">
@@ -2952,7 +2981,8 @@ export function App() {
                       </button>
                     </div>
 
-                    {receiveOpen && (
+                    <div className={`spring-collapse ${receiveOpen ? "open" : ""}`} aria-hidden={!receiveOpen}>
+                      <div className="spring-collapse-inner">
                       <div className="receive-drawer">
                         <div className="row">
                           <span className="label">Your QMS Address</span>
@@ -3011,12 +3041,13 @@ export function App() {
                           </div>
                         )}
                       </div>
-                    )}
+                      </div>
+                    </div>
 
                     <button
                       type="button"
-                      className="safety-strip"
-                      onClick={() => setTab("vault")}
+                      className="safety-strip choreo-2"
+                      onClick={() => switchTab("vault")}
                       title="Manage 3-layer recovery & migration"
                     >
                       <div className="safety-left">
@@ -3173,7 +3204,7 @@ export function App() {
               )}
 
               {tab === "send" && (
-                <div key="send" className="tab-panel">
+                <div key="send" className={`tab-panel slide-${tabDir}`}>
                   {txReceipt ? (
                     <div className="receipt-card" role="status" aria-live="polite">
                       <div className="receipt-head">
@@ -3535,7 +3566,7 @@ export function App() {
               )}
 
               {tab === "vault" && (
-                <div key="vault" className="tab-panel">
+                <div key="vault" className={`tab-panel slide-${tabDir}`}>
                   <section className="section">
                     <div className="row">
                       <span className="label">XMSS Seals</span>
@@ -4259,8 +4290,15 @@ export function App() {
             </div>
 
             {feedback && (
-              <div className="notice" role="status" aria-live="polite">
-                {feedback}
+              <div
+                className="liquid-toast"
+                role="status"
+                aria-live="polite"
+                onClick={() => setFeedback(null)}
+                title="Click to dismiss"
+              >
+                <span className="status-dot" />
+                <span>{feedback}</span>
               </div>
             )}
           </>
