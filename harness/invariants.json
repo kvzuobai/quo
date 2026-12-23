@@ -1,0 +1,57 @@
+{
+  "project": "Quov — EIP-7702 Post-Quantum Smart Account on QMS Network",
+  "chain": {
+    "name": "QMS Testnet",
+    "chain_id": 19480,
+    "rpc_url": "https://rpc.testnet.qms.finance",
+    "explorer_url": "https://testnet.qmsscan.io"
+  },
+  "model_routing": {
+    "trivial": "tier-1-fast",
+    "simple": "tier-2-balanced",
+    "heavy": "tier-3-reasoning"
+  },
+  "circuit_breaker": {
+    "max_consecutive_fails": 2,
+    "cooldown_seconds": 1800
+  },
+  "rules": [
+    {
+      "id": "RULE-001",
+      "severity": "CRITICAL",
+      "description": "Never commit, push, broadcast mainnet/testnet txs, or expose private keys without explicit owner confirmation."
+    },
+    {
+      "id": "RULE-002",
+      "severity": "CRITICAL",
+      "description": "PQVerifier.sol and web/src/pqCrypto.ts MUST maintain exact byte-for-byte parity on WOTS_LEN=67, WOTS_MAX=15, TREE_HEIGHT=4, and domain tag QUOV_PQ_V1."
+    },
+    {
+      "id": "RULE-003",
+      "severity": "HIGH",
+      "description": "All Foundry unit tests (contracts/test/QuovPQ.t.sol) and TypeScript/Vite builds (web/) MUST pass before any deployment or release."
+    },
+    {
+      "id": "RULE-004",
+      "severity": "HIGH",
+      "description": "For all frontend/wallet UI tasks, the harness MUST automatically delegate visual architecture, styling, and motion craft to a dedicated UI/UX Designer role (high-craft, GPU-composited, zero-clutter)."
+    }
+  ],
+  "anti_regressions": [
+    {
+      "id": "REG-001",
+      "severity": "HIGH",
+      "description": "Keep wallet UI focused on a single clean wallet card (Shield / Send / Security). Never re-introduce cluttered multi-panel grids or fake KPI/matrix widgets."
+    },
+    {
+      "id": "REG-002",
+      "severity": "HIGH",
+      "description": "contracts/foundry.toml MUST keep via_ir = true with optimizer = true so QuovPQAccount.sol compiles without Stack Too Deep errors."
+    },
+    {
+      "id": "REG-007",
+      "severity": "CRITICAL",
+      "description": "Non-Exportable Vault Policy: UI MUST NEVER expose raw seed/private key export buttons or render pqSeed in the DOM. Device migration uses on-chain rotatePQRoot or 48h Guardian recovery."
+    }
+  ]
+}

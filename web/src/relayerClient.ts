@@ -1,0 +1,64 @@
+import type { Address, Hex } from "viem";
+
+const RELAY_URL = (import.meta.env.VITE_RELAY_URL as string | undefined) || "/api/relay";
+
+export interface RelayDeploySpec {
+  accountOwner: Address;
+  pqRoot: Hex;
+  guardian: Address;
+  ecdsaDailyLimit: string;
+  salt: Hex;
+}
+
+export interface RelayExecutePQRequest {
+  vaultAddress: Address;
+  needsDeploy: boolean;
+  deploySpec?: RelayDeploySpec;
+  to: Address;
+  value: string;
+  data: Hex;
+  minCallGas: string;
+  keyIndex: number;
+  sig: Hex[];
+  merkleProof: Hex[];
+}
+
+export interface RelayHealth {
+  available: boolean;
+  relayer?: Address;
+  balanceQms?: string;
+}
+
+export async function checkRelayerHealth(): Promise<RelayHealth> {
+  try {
+    const res = await fetch(RELAY_URL, { method: "GET" });
+    if (!res.ok) return { available: false };
+    const data = (await res.json()) as Partial<RelayHealth>;
+    return {
+      available: Boolean(data.available),
+      relayer: data.relayer,
+      balanceQms: data.balanceQms,
+    };
+  } catch {
+    return { available: false };
+  }
+}
+
+export async function relayExecuteWithPQ(
+  req: RelayExecutePQRequest
+): Promise<{ txHash: Hex; deployTxHash?: Hex }> {
+  const res = await fetch(RELAY_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    txHash?: Hex;
+    deployTxHash?: Hex;
+    error?: string;
+  };
+  if (!res.ok || !data.txHash) {
+    throw new Error(data.error || `Relayer error (${res.status})`);
+  }
+  return { txHash: data.txHash, deployTxHash: data.deployTxHash };
+}

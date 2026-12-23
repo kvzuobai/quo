@@ -1,0 +1,18 @@
+# Dependencies & build outputs
+node_modules/
+web/dist/
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+
+# Secrets & local env
+.env
+.env.local
+contracts/.env
+web/.env.local
+solver/.env
+
+# OS & editor
+.DS_Store
+Thumbs.db
+handoff.md
