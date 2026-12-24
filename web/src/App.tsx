@@ -118,9 +118,10 @@ type WalletMode = "live" | "sim";
 type SigningPhase = null | "wots" | "merkle" | "deploy" | "broadcast";
 
 const TAB_ORDER: Tab[] = ["home", "send", "vault"];
-const PQ_GAS_UNITS = 246_451n;
+const PQ_GAS_UNITS = 228_927n;
 const ECDSA_GAS_UNITS = 21_000n;
 const FALLBACK_GAS_PRICE_WEI = 1_000_000_000n; // 1 Gwei safe fallback
+const SIM_ACTIVITY_PREFIX = "quo_sim_activity_v1:";
 
 interface ActivityEntry {
   id: string;
@@ -245,6 +246,52 @@ function nowTimeLabel(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function loadSimActivity(walletId: string): ActivityEntry[] {
+  if (!walletId) return [];
+  try {
+    const raw = localStorage.getItem(`${SIM_ACTIVITY_PREFIX}${walletId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is ActivityEntry => Boolean(item && item.simulated && item.id && item.to))
+      .slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
+function saveSimActivity(walletId: string, entries: ActivityEntry[]): void {
+  if (!walletId) return;
+  try {
+    const simOnly = entries.filter((e) => e.simulated).slice(0, 10);
+    if (simOnly.length === 0) {
+      localStorage.removeItem(`${SIM_ACTIVITY_PREFIX}${walletId}`);
+    } else {
+      localStorage.setItem(`${SIM_ACTIVITY_PREFIX}${walletId}`, JSON.stringify(simOnly));
+    }
+  } catch {
+    // Ignore storage quota errors for non-critical simulated activity history
+  }
+}
+
+function clearSimActivity(walletId?: string): void {
+  try {
+    if (walletId) {
+      localStorage.removeItem(`${SIM_ACTIVITY_PREFIX}${walletId}`);
+      return;
+    }
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(SIM_ACTIVITY_PREFIX)) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function QuoImperialMark({ size = 22 }: { size?: number }) {
   const maskId = useId();
   return (
@@ -356,6 +403,8 @@ export function App() {
   // UI drawers & modes
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const switcherBtnRef = useRef<HTMLButtonElement>(null);
   const [receiveOpen, setReceiveOpen] = useState<boolean>(false);
   const [walletMode, setWalletMode] = useState<WalletMode>("live");
   const [tab, setTab] = useState<Tab>("home");
@@ -764,10 +813,46 @@ export function App() {
 
   useEffect(() => {
     if (authView === "unlocked" && activeId) {
+      const savedSim = loadSimActivity(activeId);
+      if (savedSim.length > 0) {
+        setActivity((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const missing = savedSim.filter((s) => !existingIds.has(s.id));
+          return missing.length > 0 ? [...missing, ...prev].slice(0, 10) : prev;
+        });
+      }
       void syncChainState();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authView, activeId, sessionConnected]);
+
+  // Close Account Switcher drawer on outside click or Escape key
+  useEffect(() => {
+    if (!drawerOpen) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setDrawerOpen(false);
+        setConfirmDeleteId(null);
+      }
+    }
+    function handlePointerDown(e: PointerEvent) {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !drawerRef.current?.contains(target) &&
+        !switcherBtnRef.current?.contains(target)
+      ) {
+        setDrawerOpen(false);
+        setConfirmDeleteId(null);
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [drawerOpen]);
 
   // Auto-refresh balance every 15s and on tab focus (no manual Refresh click needed)
   useEffect(() => {
@@ -1016,6 +1101,7 @@ export function App() {
 
   function handleResetForNewVault() {
     clearAllStoredVaults();
+    clearSimActivity();
     sessionCryptoRef.current = null;
     wipeSensitiveToolState();
     setEncBlob(null);
@@ -1076,6 +1162,7 @@ export function App() {
   async function handleRemoveWallet(id: string) {
     const target = wallets.find((w) => w.id === id);
     if (!target) return;
+    clearSimActivity(id);
     const remaining = wallets.filter((w) => w.id !== id);
     setConfirmDeleteId(null);
 
@@ -1665,23 +1752,29 @@ export function App() {
 
         const entryId = `${Date.now()}`;
         setLastBurnedKey(bundle.keyIndex);
-        setActivity((prev) => [
-          {
-            id: entryId,
-            to: cleanRecipient,
-            amount: amount.trim(),
-            mode: "PQ",
-            simulated: !doLiveBroadcast,
-            confirming: isConfirmingAsync,
-            timeLabel: nowTimeLabel(),
-            keyIndex: bundle.keyIndex,
-            signTimeMs: bundle.signTimeMs,
-            txHash,
-            digest: bundle.digest,
-            root: keyset.root,
-          },
-          ...prev,
-        ]);
+        setActivity((prev) => {
+          const next: ActivityEntry[] = [
+            {
+              id: entryId,
+              to: cleanRecipient,
+              amount: amount.trim(),
+              mode: "PQ",
+              simulated: !doLiveBroadcast,
+              confirming: isConfirmingAsync,
+              timeLabel: nowTimeLabel(),
+              keyIndex: bundle.keyIndex,
+              signTimeMs: bundle.signTimeMs,
+              txHash,
+              digest: bundle.digest,
+              root: keyset.root,
+            },
+            ...prev,
+          ];
+          if (!doLiveBroadcast) {
+            saveSimActivity(activeWallet.id, next);
+          }
+          return next;
+        });
         setTxReceipt({
           mode: "PQ",
           simulated: !doLiveBroadcast,
@@ -1746,18 +1839,24 @@ export function App() {
           }
         }
 
-        setActivity((prev) => [
-          {
-            id: `${Date.now()}`,
-            to: cleanRecipient,
-            amount: amount.trim(),
-            mode: "ECDSA",
-            simulated: !doLiveBroadcast,
-            timeLabel: nowTimeLabel(),
-            txHash,
-          },
-          ...prev,
-        ]);
+        setActivity((prev) => {
+          const next: ActivityEntry[] = [
+            {
+              id: `${Date.now()}`,
+              to: cleanRecipient,
+              amount: amount.trim(),
+              mode: "ECDSA",
+              simulated: !doLiveBroadcast,
+              timeLabel: nowTimeLabel(),
+              txHash,
+            },
+            ...prev,
+          ];
+          if (!doLiveBroadcast) {
+            saveSimActivity(activeWallet.id, next);
+          }
+          return next;
+        });
         setTxReceipt({
           mode: "ECDSA",
           simulated: !doLiveBroadcast,
@@ -2568,8 +2667,14 @@ export function App() {
                 aria-selected={setupMode === "create"}
                 className={`seg-btn ${setupMode === "create" ? "active" : ""}`}
                 onClick={() => {
-                  setSetupMode("create");
-                  setAuthError(null);
+                  if (setupMode !== "create") {
+                    setSetupMode("create");
+                    setPasswordInput("");
+                    setConfirmInput("");
+                    setShowPass(false);
+                    setShowConfirm(false);
+                    setAuthError(null);
+                  }
                 }}
               >
                 Create
@@ -2580,8 +2685,14 @@ export function App() {
                 aria-selected={setupMode === "restore"}
                 className={`seg-btn ${setupMode === "restore" ? "active" : ""}`}
                 onClick={() => {
-                  setSetupMode("restore");
-                  setAuthError(null);
+                  if (setupMode !== "restore") {
+                    setSetupMode("restore");
+                    setPasswordInput("");
+                    setConfirmInput("");
+                    setShowPass(false);
+                    setShowConfirm(false);
+                    setAuthError(null);
+                  }
                 }}
               >
                 Restore .quo
@@ -2694,14 +2805,15 @@ export function App() {
                   <div className="reinstall-note">
                     {chromeSyncSupported ? (
                       <>
-                        <strong>Reinstall Windows? 0s wait.</strong> Your encrypted vault
-                        auto-syncs to Chrome — sign in &amp; enter this password on any PC.
+                        <strong>Switch devices or reset browser? 0s wait.</strong> Your encrypted
+                        vault auto-syncs to Chrome — sign in &amp; enter this password on any
+                        device.
                       </>
                     ) : (
                       <>
                         <strong>No seed phrase to write down.</strong> Download an encrypted{" "}
-                        <span className="mono">.quo</span> backup after setup to restore on a new
-                        PC in 0s.
+                        <span className="mono">.quo</span> backup after setup to restore on any
+                        device in 0s.
                       </>
                     )}
                   </div>
@@ -2872,6 +2984,7 @@ export function App() {
                 <QuoImperialMark size={22} />
 
                 <button
+                  ref={switcherBtnRef}
                   type="button"
                   className={`vault-switcher-btn ${drawerOpen ? "open" : ""}`}
                   onClick={() => {
@@ -2897,7 +3010,11 @@ export function App() {
               </button>
             </header>
 
-            <div className={`spring-collapse ${drawerOpen ? "open" : ""}`} aria-hidden={!drawerOpen}>
+            <div
+              ref={drawerRef}
+              className={`spring-collapse ${drawerOpen ? "open" : ""}`}
+              aria-hidden={!drawerOpen}
+            >
               <div className="spring-collapse-inner">
               <div className="account-drawer">
                 <div className="drawer-list">
@@ -3233,7 +3350,7 @@ export function App() {
                           <div className="receive-nudge">
                             <span>
                               Before funding: save a <span className="mono">.quo</span> backup so
-                              reinstalling Windows never loses access.
+                              switching devices or resetting your browser never loses access.
                             </span>
                             <button
                               type="button"
@@ -3269,10 +3386,10 @@ export function App() {
                             <span className="safety-sub">
                               ·{" "}
                               {protectionScore === 3
-                                ? "PC Reinstall + 48h Rescue"
+                                ? "Device Backup + 48h Rescue"
                                 : protectionScore >= 1
                                   ? "Add backup or Guardian"
-                                  : "Set up PC reinstall safety"}
+                                  : "Set up device recovery"}
                             </span>
                           </div>
                         </div>
@@ -3871,8 +3988,8 @@ export function App() {
                           </button>
                         </div>
                         <div className="layer-desc">
-                          Reinstall Windows → sign into Chrome + enter your QUO password to unlock
-                          immediately (0s wait). Only AES-256-GCM ciphertext syncs.
+                          New device or browser reset → sign into Chrome + enter your QUO password
+                          to unlock immediately (0s wait). Only AES-256-GCM ciphertext syncs.
                         </div>
                       </div>
 
@@ -3888,7 +4005,7 @@ export function App() {
                         </div>
                         <div className="layer-desc">
                           Safe for Google Drive or USB — locked by your password, never reveals raw
-                          keys. Restore on any PC in 0s.
+                          keys. Restore on any device in 0s.
                         </div>
                         <input
                           ref={vaultRestoreFileInputRef}
@@ -3930,8 +4047,8 @@ export function App() {
                           </span>
                         </div>
                         <div className="layer-desc">
-                          Forgot password &amp; lost PC? A Guardian on another device can replace
-                          your lock after a 48h safety delay (you can cancel anytime).
+                          Forgot password &amp; lost device? A Guardian on another device can
+                          replace your lock after a 48h safety delay (you can cancel anytime).
                         </div>
                         <div className="inline-input-row">
                           <input
@@ -3946,7 +4063,7 @@ export function App() {
                                 guardian: e.target.value,
                               }))
                             }
-                            placeholder="0x... (wallet address on another device)"
+                            placeholder="0x... Guardian address"
                             autoComplete="off"
                             spellCheck={false}
                             disabled={busy}
@@ -4459,9 +4576,20 @@ export function App() {
                             type="button"
                             className="address-pill mono"
                             onClick={() => copyText("relayer", relayerAccount.address)}
+                            title={
+                              relayerBalanceWei === 0n && relayerAvailable
+                                ? `Sponsored gasless relayer active. Click to copy local fallback (${relayerAccount.address}).`
+                                : "Click to copy local Gas Payer address"
+                            }
                           >
-                            {shortAddr(relayerAccount.address)} ·{" "}
-                            {formatBalanceDisplay(liveRelayerQms)}
+                            {relayerBalanceWei === 0n && relayerAvailable ? (
+                              <span style={{ color: "var(--ice)" }}>Sponsored · 0 QMS</span>
+                            ) : (
+                              <>
+                                {shortAddr(relayerAccount.address)} ·{" "}
+                                {formatBalanceDisplay(liveRelayerQms)}
+                              </>
+                            )}
                             {copiedId === "relayer" ? (
                               <Check size={11} color="var(--red)" />
                             ) : (

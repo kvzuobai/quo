@@ -31,9 +31,9 @@ QMS Network secures consensus (`Casimir` PoUW) and hybrid post-quantum finality 
 - **Live On-Chain PQ Transfer (`executeWithPQ`, Key #0 burned):** https://testnet.qmsscan.io/tx/0x1533afc094c663957c353c3b6d5156e7e451bb1ed808b03a429f81bf2af4c4f8
 
 ### Measured Benchmarks & Verification
-- **On-chain PQ verification + transfer (`executeWithPQ`):** **`246,451 gas`** (pure `keccak256`, no hard fork or L1 precompile required)
+- **On-chain PQ verification + transfer (`executeWithPQ`):** **`228,927 gas`** measured on QMS Testnet 2 ([live proof tx `0x1533...c4f8`](https://testnet.qmsscan.io/tx/0x1533afc094c663957c353c3b6d5156e7e451bb1ed808b03a429f81bf2af4c4f8); varies ~229k–313k gas depending on WOTS chain depth and cold/warm storage; pure `keccak256`, no hard fork or L1 precompile required)
 - **Browser WOTS + Merkle tree signing (`web/src/pqCrypto.ts`):** **~11 ms**
-- **Foundry Suite:** **18/18 tests PASS** (16 adversarial unit tests + 2 stateful invariant fuzz tests across **128,000 randomized ECDSA attack calls** on a `0.1 QMS` daily-limit configuration)
+- **Foundry Suite:** **18/18 tests PASS** (`QuovPQTest`: **16** adversarial unit tests; `QuovPQInvariantTest`: **2** stateful invariant fuzz tests, **128,000** randomized ECDSA attack calls each on a `0.1 QMS` daily-limit configuration)
 - **Independent Harness Auditor (`harness/auditor.py`):** **`APPROVED` (12/12 checks PASS)** including Solidity/TS crypto parity, non-exportable vault (`REG-007`), E2E relayer safety (`REG-008`), independent CREATE2 salt (`REG-009`), and frontend/relayer hardening (`REG-010`).
 
 ---

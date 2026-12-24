@@ -1,66 +1,22 @@
-## Foundry
+# QUO Smart Contracts (QMS Testnet 2)
 
-**Foundry is a blazing fast, portable and modular toolkit for Ethereum application development written in Rust.**
+Foundry smart-contract suite for **QUO** (*Post-Quantum One-Time Vault*) on **QMS Network** (`Chain ID 19480`).
 
-Foundry consists of:
+## Architecture
+- [`src/PQVerifier.sol`](./src/PQVerifier.sol): Pure `keccak256` 67-chain Winternitz one-time signature (WOTS, `w=16`) + 4-level Merkle tree verifier with domain separation (`"QUOV_PQ_V1"`).
+- [`src/QuovPQAccount.sol`](./src/QuovPQAccount.sol): Standalone Post-Quantum Smart Account with strict PQ-only execution (`ecdsaDailyLimit = 0` default), `onlyPQExecution` privilege guard, `usedKeyBitmap` pre-call replay burn, `LastKeyMustRotateRoot` protection, and 48-hour cancellable Guardian Recovery.
+- [`src/QuovFactory.sol`](./src/QuovFactory.sol): Deterministic `CREATE2` ERC-1167 minimal-proxy factory (`createAccount`, `createAccountFor`, `predictAccountAddress`).
 
-- **Forge**: Ethereum testing framework (like Truffle, Hardhat and DappTools).
-- **Cast**: Swiss army knife for interacting with EVM smart contracts, sending transactions and getting chain data.
-- **Anvil**: Local Ethereum node, akin to Ganache, Hardhat Network.
-- **Chisel**: Fast, utilitarian, and verbose solidity REPL.
+## Live Deployment (`QMS Testnet 2 · Chain ID 19480`)
+- **`QuovFactory` (Verified):** `0x93164B0a22a69a7cc4fEBBaD39dB2E1D0F0c88D1`
+- **`QuovPQAccount` (Implementation):** `0x3737bBDbe7735cfe394E31Faf80d4A8EEaa74C66`
 
-## Documentation
+## Commands
 
-https://book.getfoundry.sh/
+```bash
+# Build contracts (requires via_ir = true + optimizer = true in foundry.toml)
+forge build
 
-## Usage
-
-### Build
-
-```shell
-$ forge build
-```
-
-### Test
-
-```shell
-$ forge test
-```
-
-### Format
-
-```shell
-$ forge fmt
-```
-
-### Gas Snapshots
-
-```shell
-$ forge snapshot
-```
-
-### Anvil
-
-```shell
-$ anvil
-```
-
-### Deploy
-
-```shell
-$ forge script script/Counter.s.sol:CounterScript --rpc-url <your_rpc_url> --private-key <your_private_key>
-```
-
-### Cast
-
-```shell
-$ cast <subcommand>
-```
-
-### Help
-
-```shell
-$ forge --help
-$ anvil --help
-$ cast --help
+# Run full test suite (16 adversarial unit tests + 2 stateful invariant fuzz tests, 128k calls each)
+forge test -vv
 ```

@@ -1,1 +1,0 @@
-{"root":["./src/affectprimitives.tsx","./src/app.tsx","./src/config.ts","./src/main.tsx","./src/pqcrypto.ts","./src/recoveryandmigration.ts","./src/relayerclient.ts","./src/vaultstorage.ts","./src/vite-env.d.ts"],"version":"5.9.3"}

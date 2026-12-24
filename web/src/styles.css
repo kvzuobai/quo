@@ -728,11 +728,12 @@ body {
   font-weight: 500;
   background: transparent;
   border: none;
-  padding: 2px 0;
+  min-height: 32px;
+  padding: 6px 4px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   transition: color 0.12s ease;
 }
 
@@ -1098,9 +1099,10 @@ body {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--muted);
-  font-size: 0.66rem;
+  font-size: 0.68rem;
   font-weight: 600;
-  padding: 2px 7px;
+  min-height: 28px;
+  padding: 4px 10px;
   cursor: pointer;
   transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
 }
@@ -1934,11 +1936,14 @@ body {
   background: transparent;
   border: none;
   color: var(--red);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  padding: 2px 0;
+  min-height: 32px;
+  padding: 6px 4px;
+  display: inline-flex;
+  align-items: center;
 }
 
 .nudge-link:hover {
@@ -3153,6 +3158,19 @@ body {
   .btn,
   .btn-cta {
     min-height: 46px;
+  }
+
+  .quick-btn {
+    min-height: 34px;
+    padding: 6px 12px;
+    font-size: 0.72rem;
+  }
+
+  .drawer-link,
+  .nudge-link {
+    min-height: 36px;
+    padding: 6px 6px;
+    font-size: 0.76rem;
   }
 }
 

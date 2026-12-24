@@ -1,9 +1,13 @@
 # Dependencies & build outputs
 node_modules/
 web/dist/
+web/tsconfig.tsbuildinfo
+*.tsbuildinfo
 contracts/out/
 contracts/cache/
 contracts/broadcast/
+__pycache__/
+*.py[cod]
 
 # Secrets & local env
 .env
